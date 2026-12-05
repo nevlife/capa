@@ -66,6 +66,7 @@ struct Stage
 
   Match match;  // set: the daemon finds and sets this thread, and bind() refuses it
   std::vector<std::uint32_t> children_cpus;  // the daemon moves reset children here
+  bool wakes_first = false;  // wakes the stages after it: R1 turned around (spec.cpp check_flow)
 
   Options opts;                          // what capa applies (empty for external)
   Strictness strict = Strictness::Soft;  // the strictest `target` among the chains it sits on

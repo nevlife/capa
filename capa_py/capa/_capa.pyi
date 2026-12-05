@@ -178,6 +178,9 @@ class Stage:
     def children_cpus(self) -> list[int]: ...
 
     @property
+    def wakes_first(self) -> bool: ...
+
+    @property
     def opts(self) -> Options: ...
 
     @property

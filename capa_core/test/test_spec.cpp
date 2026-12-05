@@ -491,6 +491,50 @@ auto load_error(const std::string & body) -> std::string
 
 }  // namespace
 
+TEST(Spec, AStageThatWakesFirstMayNotRunBelowWhatItWakesOnASharedCpu)
+{
+  // A publisher below its subscribers on their cpus is preempted by the first one it wakes, and
+  // the others wait for that one's callback. wakes_first turns R1 around for that stage.
+  const auto chain = [](const std::string & up, const std::string & down) {
+    return "capa:\n  chains:\n    c:\n      target: soft\n      stages:\n        - " + up +
+           "\n        - " + down + "\n";
+  };
+  const std::string sub = "{node: /sub, policy: fifo, priority: 80, cpus: [2, 3]}";
+  EXPECT_EQ(
+    load_error(
+      chain("{node: /pub, policy: fifo, priority: 85, cpus: [2], wakes_first: true}", sub)),
+    "<loaded>");
+  EXPECT_EQ(
+    load_error(
+      chain("{node: /pub, policy: fifo, priority: 80, cpus: [2], wakes_first: true}", sub)),
+    "<loaded>");
+  EXPECT_NE(
+    load_error(chain("{node: /pub, policy: fifo, priority: 79, cpus: [2], wakes_first: true}", sub))
+      .find("wakes first but runs below"),
+    std::string::npos);
+  // Not RT at all: any RT subscriber on its cpu preempts it.
+  EXPECT_NE(
+    load_error(chain("{node: /pub, policy: other, cpus: [2], wakes_first: true}", sub))
+      .find("wakes first but runs below"),
+    std::string::npos);
+  // Disjoint cpus: nothing to preempt.
+  EXPECT_EQ(
+    load_error(chain("{node: /pub, policy: other, cpus: [4], wakes_first: true}", sub)),
+    "<loaded>");
+  // Without the key, R1 as before: the publisher above refused, below loaded.
+  EXPECT_NE(
+    load_error(chain("{node: /pub, policy: fifo, priority: 85, cpus: [2]}", sub))
+      .find("downstream of it on a cpu they share"),
+    std::string::npos);
+  EXPECT_EQ(
+    load_error(chain("{node: /pub, policy: fifo, priority: 79, cpus: [2]}", sub)), "<loaded>");
+  // Only a worker capa sets.
+  EXPECT_NE(
+    load_error(chain("{node: /pub, external: true, expect_priority: 85, wakes_first: true}", sub))
+      .find("wakes_first"),
+    std::string::npos);
+}
+
 TEST(Spec, TheFlowRuleBindsOnlyStagesThatShareACpu)
 {
   // Disjoint cpus: neither can preempt the other, so upstream may run higher.

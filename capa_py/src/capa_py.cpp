@@ -160,6 +160,7 @@ NB_MODULE(_capa, m)  // NOLINT(modernize-use-trailing-return-type): the macro wr
     .def_ro("expect_priority", &capa::Stage::expect_priority)
     .def_ro("match", &capa::Stage::match)
     .def_ro("children_cpus", &capa::Stage::children_cpus)
+    .def_ro("wakes_first", &capa::Stage::wakes_first)
     .def_ro("opts", &capa::Stage::opts)
     .def_ro("strict", &capa::Stage::strict)
     .def_ro("chain", &capa::Stage::chain);

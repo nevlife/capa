@@ -202,7 +202,7 @@ auto parse_stage(const YAML::Node & n, const std::string & chain) -> Result<Stag
   if (auto r = reject_unknown_keys(
         n,
         {"node", "group", "holds", "name", "kind", "external", "expect_priority", "policy",
-         "priority", "cpus", "children", "match", "children_cpus"},
+         "priority", "cpus", "children", "match", "children_cpus", "wakes_first"},
         "a stage of chain " + chain);
       !r) {
     return r.error();
@@ -251,6 +251,13 @@ auto parse_stage(const YAML::Node & n, const std::string & chain) -> Result<Stag
   }
 
   st.external = n["external"] && n["external"].as<bool>();
+  st.wakes_first = n["wakes_first"] && n["wakes_first"].as<bool>();
+  if (st.wakes_first && (st.external || st.kind != Kind::Worker)) {
+    return fail(
+      "stage " + where +
+      ": wakes_first orders a worker capa sets against the stages it wakes; it does not apply "
+      "to an external or release stage");
+  }
   if (st.external) {
     if (n["policy"] || n["priority"] || n["cpus"] || n["children"] || n["children_cpus"]) {
       return fail(
@@ -383,7 +390,7 @@ auto same_declaration(const Stage & a, const Stage & b) -> bool
          a.match.irq == b.match.irq && a.match.process == b.match.process &&
          a.match.arg == b.match.arg && a.match.thread == b.match.thread &&
          a.holds.subscription == b.holds.subscription && a.holds.service == b.holds.service &&
-         a.children_cpus == b.children_cpus;
+         a.children_cpus == b.children_cpus && a.wakes_first == b.wakes_first;
 }
 
 struct Chain
@@ -400,17 +407,27 @@ auto at(const Stage & s) -> std::string
 // Upstream must not preempt downstream where the two can meet on a cpu: a new instance's early
 // stage would overtake the previous instance's late one. Equal is fine, since FIFO does not
 // preempt at equal priority. Stages on disjoint cpus never preempt each other, so no rule binds
-// them.
+// them. A wakes_first stage is the other way round: a downstream stage above it on its cpu
+// preempts it at the first wake, and the stages it has not woken yet wait for that one's work.
 auto check_flow(const std::vector<Stage> & stages, const Chain & chain) -> Result<void>
 {
   for (std::size_t i = 0; i < chain.members.size(); ++i) {
     const Stage & up = stages[chain.members[i]];
-    if (up.kind != Kind::Worker || !is_rt(up)) {
+    if (up.kind != Kind::Worker || (!is_rt(up) && !up.wakes_first)) {
       continue;
     }
     for (std::size_t j = i + 1; j < chain.members.size(); ++j) {
       const Stage & down = stages[chain.members[j]];
       if (down.kind != Kind::Worker || !is_rt(down) || !share_a_cpu(up, down)) {
+        continue;
+      }
+      if (up.wakes_first) {
+        if (!is_rt(up) || priority(up) < priority(down)) {
+          return fail(
+            "chain " + chain.name + ": " + at(up) + " wakes first but runs below " + at(down) +
+            " on a cpu they share. The first stage it wakes there preempts it, and the rest "
+            "wait for that one's work");
+        }
         continue;
       }
       if (priority(down) < priority(up)) {
