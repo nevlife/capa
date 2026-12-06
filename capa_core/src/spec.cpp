@@ -397,6 +397,33 @@ auto at(const Stage & s) -> std::string
   return detail::stage_name(s) + " (" + std::to_string(priority(s)) + ")";
 }
 
+// A SCHED_OTHER stage that wakes the RT stages after it on a cpu they share is preempted by the
+// first one it wakes and, not being RT, is not pushed to a free cpu: the rest wait out that
+// stage's work. This was measured only with both stages pinned, so unpinned ones are left out.
+auto check_other_feeds_rt(const std::vector<Stage> & stages, const Chain & chain, std::size_t i)
+  -> Result<void>
+{
+  const Stage & up = stages[chain.members[i]];
+  if (
+    up.kind != Kind::Worker || up.external || up.opts.policy != Policy::Other ||
+    up.opts.cpus.empty()) {
+    return {};
+  }
+  for (std::size_t j = i + 1; j < chain.members.size(); ++j) {
+    const Stage & down = stages[chain.members[j]];
+    if (
+      down.kind != Kind::Worker || !is_rt(down) || down.opts.cpus.empty() ||
+      !share_a_cpu(up, down)) {
+      continue;
+    }
+    return fail(
+      "chain " + chain.name + ": " + detail::stage_name(up) + " is not RT and feeds " + at(down) +
+      " on a cpu they share. The first stage it wakes there preempts it, and the stages it has "
+      "not woken yet wait for that one's work; make it RT or move it off that cpu");
+  }
+  return {};
+}
+
 // Upstream must not preempt downstream where the two can meet on a cpu: a new instance's early
 // stage would overtake the previous instance's late one. Equal is fine, since FIFO does not
 // preempt at equal priority. Stages on disjoint cpus never preempt each other, so no rule binds
@@ -405,6 +432,9 @@ auto check_flow(const std::vector<Stage> & stages, const Chain & chain) -> Resul
 {
   for (std::size_t i = 0; i < chain.members.size(); ++i) {
     const Stage & up = stages[chain.members[i]];
+    if (auto r = check_other_feeds_rt(stages, chain, i); !r) {
+      return r;
+    }
     if (up.kind != Kind::Worker || !is_rt(up)) {
       continue;
     }

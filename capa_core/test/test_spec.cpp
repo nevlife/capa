@@ -534,6 +534,44 @@ capa:
     "<loaded>");
 }
 
+TEST(Spec, ASchedOtherStageMayNotFeedAnRtStageOnTheCpusBothDeclare)
+{
+  const auto chain = [](const char * a, const char * b) {
+    return std::string("capa:\n  chains:\n    c:\n      target: soft\n      stages:\n        - ") +
+           a + "\n        - " + b + "\n";
+  };
+  EXPECT_NE(
+    load_error(chain(
+                 "{node: /a, policy: other, cpus: [2, 3]}",
+                 "{node: /b, policy: fifo, priority: 80, cpus: [3]}"))
+      .find("is not RT and feeds"),
+    std::string::npos);
+
+  // RT upstream below downstream: the woken stage preempts it, but the kernel pushes an RT
+  // thread to a free cpu, so the stages it has yet to wake are not held back.
+  EXPECT_EQ(
+    load_error(chain(
+      "{node: /a, policy: fifo, priority: 79, cpus: [2]}",
+      "{node: /b, policy: fifo, priority: 80, cpus: [2]}")),
+    "<loaded>");
+  EXPECT_EQ(
+    load_error(chain(
+      "{node: /a, policy: other, cpus: [2]}", "{node: /b, policy: fifo, priority: 80, cpus: [3]}")),
+    "<loaded>")
+    << "disjoint cpus";
+  EXPECT_EQ(
+    load_error(
+      chain("{node: /a, policy: other}", "{node: /b, policy: fifo, priority: 80, cpus: [3]}")),
+    "<loaded>")
+    << "an unpinned stage was not measured";
+  EXPECT_EQ(
+    load_error(chain(
+      "{node: /a, policy: inherit, cpus: [2]}",
+      "{node: /b, policy: fifo, priority: 80, cpus: [2]}")),
+    "<loaded>")
+    << "inherit keeps whatever class the thread has";
+}
+
 TEST(Spec, ReleaseStagesRunAboveTheWorkersTheyFeed)
 {
   // Above the worker on the shared cpu, even though it is upstream: a release thread is not on

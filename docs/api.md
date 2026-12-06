@@ -109,6 +109,7 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 | 규칙 | 검사 |
 | --- | --- |
 | 흐름 | 한 체인에서 CPU를 공유 가능한 두 worker는 downstream의 우선순위가 upstream과 같거나 높다 |
+| RT 아닌 upstream | 한 체인에서 `policy: other`인 worker가 RT worker의 upstream이면, 두 stage가 적은 `cpus`가 겹치지 않는다 |
 | release | release stage는 CPU를 공유 가능한 같은 체인의 모든 worker보다 엄격히 높다 |
 | 중요도 | 공유 CPU에서 더 중요한 체인의 RT stage는 덜 중요한 체인의 RT stage보다 모두 엄격히 높다 |
 | hard 코어 | hard 체인이 적용된 곳에서 RT worker 둘을 한 CPU에 고정하지 않는다 |
@@ -117,6 +118,7 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 | 그룹 하나 | 한 노드의 두 stage가 같은 것을 `holds`하지 않는다 |
 
 - 흐름: 같아도 되는 이유는 FIFO가 같은 우선순위끼리 선점하지 않기 때문이다. CPU가 겹치지 않는 stage는 서로 선점하지 않으므로 비교하지 않는다.
+- RT 아닌 upstream: upstream이 같은 CPU에서 깨운 첫 RT stage에게 밀려난다. RT가 아닌 스레드는 커널이 빈 CPU로 옮기지 않으므로, 아직 깨우지 못한 다른 stage들이 그 stage의 일이 끝날 때까지 기다린다. 해결은 upstream을 RT로 두거나 다른 CPU로 옮기는 것이다. 두 stage가 모두 `cpus`를 적은 경우만 측정했으므로 `cpus`가 없는 stage와 external stage는 검사하지 않는다.
 - release: release stage가 아래에 있으면 넘겨줄 일이 늦게 전달된다.
 - 중요도: 여러 체인에 속한 stage는 그중 가장 높은 중요도를 가진다.
 - hard 코어: SCHED_FIFO에는 타임슬라이스가 없어서 한 스레드가 block할 때까지 코어를 양보하지 않는다. release stage는 세지 않는다.
@@ -124,7 +126,7 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 - 이름 하나: 노드 `/foo/bar`의 기본 그룹과 노드 `/foo`의 그룹 `bar`는 둘 다 `/foo/bar`다. 메시지, 기록, 데몬은 stage를 이 이름으로 부른다.
 - 그룹 하나: 그렇게 하면 두 stage가 한 그룹을 가리키게 된다.
 - "CPU를 공유 가능하다"는 `cpus`가 겹친다는 뜻이다. `cpus`가 없는 stage와 external stage는 어느 CPU에서도 실행되므로 모든 CPU를 공유한다.
-- RT가 아닌 stage(`policy: other`, `inherit`, `expect_priority: 0`인 external)는 어떤 규칙에도 포함되지 않는다.
+- RT가 아닌 stage(`policy: other`, `inherit`, `expect_priority: 0`인 external)는 "RT 아닌 upstream" 밖의 규칙에 포함되지 않는다.
 - 모르는 키는 거절한다. 버전 필드는 없다. 버전 번호는 스키마 변경을 알릴 뿐 `priorty` 같은 오타는 잡지 못한다.
 
 `capa::Spec::load(path)`는 파일을, `capa::Spec::load()`는 `CAPA_SPEC`을 읽는다. 변수가 없으면 빈 spec이고 `empty()`가 참이다.
