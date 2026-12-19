@@ -65,10 +65,11 @@ repos:
         pass_filenames: false
 
       # Only when the lock file changes: each run fetches the RustSec advisory database.
-      # Needs `cargo install cargo-audit` and the network.
+      # Needs `cargo install cargo-audit` and the network. Without GIT_INDEX_FILE, which git sets
+      # for the hook: cargo audit's checkout of the database would write over this index.
       - id: cargo-audit
         name: cargo audit (capa_daemon/Cargo.lock against RustSec)
-        entry: bash -c 'cd capa_daemon && cargo audit --deny warnings'
+        entry: bash -c 'cd capa_daemon && env -u GIT_INDEX_FILE cargo audit --deny warnings'
         language: system
         files: ^capa_daemon/Cargo\.lock$
         pass_filenames: false
