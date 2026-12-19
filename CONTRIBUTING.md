@@ -16,7 +16,7 @@ capa 코드를 고치는 사람이 알아야 할 검사와 계약표다. 사용�
 | YAML | | yamllint |
 
 - clang-tidy는 결함 부류, C++ Core Guidelines, CERT 검사를 활성화하고, `.clang-tidy`에 이유를 적은 검사만 비활성화한다. 빌드가 생성한 `compile_commands.json`이 필요하다.
-- clippy는 bridge의 C++ 쪽도 컴파일한다. `unsafe` 블록에는 연산 하나만 넣고 `SAFETY:` 주석을 단다. 이런 블록은 bridge와 시그널 마스크에만 있다.
+- clippy는 bridge의 C++ 쪽도 컴파일한다. `unsafe` 블록에는 연산 하나만 넣고 `SAFETY:` 주석을 단다. 이런 블록은 bridge, 시그널 마스크(`signals.rs`), 커널 프로세스 이벤트 소켓(`procevents.rs`), 테스트(`tests/reconcile.rs`)에만 있다.
 - `Cargo.lock`이 바뀌면 cargo audit가 RustSec advisory DB와 대조한다. `cargo install cargo-audit`와 네트워크가 필요하다.
 - mypy는 추적하는 stub `capa_py/capa/_capa.pyi`로 `capa` 전체를 검사한다.
 
@@ -26,7 +26,7 @@ capa 코드를 고치는 사람이 알아야 할 검사와 계약표다. 사용�
 | --- | --- |
 | `scripts/check_api_docs.py` | 공개 이름이 전부 사용자 문서에 있다 |
 | `scripts/check_contracts.py` | 아래 계약표가 존재하는 테스트를 가리킨다 |
-| `scripts/check_doc_examples.py` | 문서의 코드 블록이 컴파일되는 예제 구간과 같다 |
+| `scripts/check_doc_examples.py` | `README.md`, `docs/api.md`, `capa_example/README.md`의 코드 블록이 컴파일되는 예제 구간이나 설치되는 예제 파일과 같다 |
 
 preflight 판정은 `capa_core/test/hosts`의 손으로 쓴 호스트 스냅샷으로 테스트한다. 스냅샷은 일반 x86 데스크톱, JetPack 6의 Orin, 컨테이너, root로 읽은 RT 커널이다. 같은 디렉터리의 `capture.sh`는 현재 호스트의 파일을 읽어 출력만 하며, 스냅샷 작성 시 참고용이다. 출력에 호스트를 식별 가능한 정보가 있으므로 그대로 커밋하지 않는다.
 
