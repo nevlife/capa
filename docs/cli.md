@@ -14,7 +14,7 @@
 | 1 | 파일을 읽지 못했거나, 규칙을 어겼거나, 거절될 stage가 있거나, 파일 전체가 이 호스트에서 실패한다 | 파일을 읽지 못했거나, 규칙을 어겼거나, 실패가 있다 |
 | 2 | 인자 오류 또는 파일 미지정 | 인자 오류 또는 파일 미지정 |
 
-요약에는 `ok`, `warn`, `FAIL`만 나온다. `Unknown` finding(읽지 못한 소스, 파일이 선언하지 않은 항목)과 `Info` finding(아무것도 막지 않는 사실)은 제외한다. `-v`를 주면 finding을 전부 보여 준다.
+표의 판정 칸과 finding 목록은 `Ok`, `Warn`, `Fail` finding으로만 정한다. `Unknown` finding(읽지 못한 소스, 파일이 선언하지 않은 항목)과 `Info` finding(아무것도 막지 않는 사실)은 제외한다. `-v`를 주면 finding을 전부 보여 준다.
 
 ## `capa check [FILE] [-v]`
 
@@ -30,6 +30,7 @@ STAGE              CHAIN      SCHEDULING      HOST            FINDINGS
 ```
 
 - `refused`는 `apply_checked`가 거절할 stage다. `Fail`이 있거나, hard 체인에 `Warn`이 있는 경우다.
+- external stage는 판정하지 않으므로 SCHEDULING이 `external`, HOST가 `-`다.
 - 권한 판정(`policy-permission`)은 `check`를 실행한 셸 기준이다. 실제로 bind하는 프로세스는 한도가 다를 가능성이 있다.
 
 표 아래 "the file on this host"에는 `preflight(spec)`의 Warn과 Fail finding이 나온다. stage 하나만으로는 보이지 않는 문제들이다. 예: stage보다 위에서 실행되는 선언되지 않은 RT 스레드, stage CPU의 SCHED_DEADLINE 태스크, housekeeping에 남는 CPU가 없는 경우. 여기서 Fail이 나오면 `check`는 1로 종료된다.
@@ -47,14 +48,14 @@ STAGE        PID      TID      STATE     DETAIL
 /ctl/loop    -        -        unbound   no live thread holds this stage
 ```
 
-| STATE | 뜻 |
-| --- | --- |
-| `ok` | 점유한 스레드가 선언대로 실행된다(`verify`) |
-| `warn` / `FAIL` | `verify`가 선언과 다른 점을 찾았다. DETAIL에 finding 이름이 나온다 |
-| `unbound` | 이 stage를 점유한 살아 있는 스레드가 없다 |
-| `external` | capa가 적용하지 않는 stage이고, 확인할 기록된 스레드가 없다 |
-| `FAIL` held by N threads | 두 프로세스가 한 stage를 점유했다. 프로세스 안의 검사로는 보이지 않는다 |
-| held, but not in this file | 이 파일이 선언하지 않은 stage를 살아 있는 스레드가 점유했다 |
+| STATE | DETAIL | 뜻 |
+| --- | --- | --- |
+| `ok` | `-` | 점유한 스레드가 선언대로 실행된다(`verify`) |
+| `warn` / `FAIL` | finding 이름 | `verify`가 선언과 다른 점을 찾았다 |
+| `unbound` | `no live thread holds this stage` | 이 stage를 점유한 살아 있는 스레드가 없다 |
+| `external` | `not set by capa; verify(stage, tid) checks it` | capa가 적용하지 않는 stage다 |
+| `FAIL` | `held by N threads (pid/tid, ...)` | 두 프로세스가 한 stage를 점유했다. 프로세스 안의 검사로는 보이지 않는다 |
+| `warn` | `held, but not in this file` | 이 파일이 선언하지 않은 stage를 살아 있는 스레드가 점유했다 |
 
 데몬 `capad`가 적용한 stage는 capad가 적용한 스레드의 pid와 tid로 나온다(`docs/daemon.md`).
 
@@ -67,7 +68,7 @@ STAGE        PID      TID      STATE     DETAIL
 그다음 "the host now, for the stage cpus"에는 `preflight(spec)`의 결과와, CPU를 고정한 stage마다 `preflight`의 호스트 finding을 다시 읽은 결과가 나온다.
 
 - preflight는 stage를 bind할 때 한 번만 실행된다. 그 뒤에 irqbalance, 전력 데몬, CPU offline이 호스트 설정을 바꿀 가능성이 있다.
-- `status`를 실행한 셸에 관한 finding(권한, 메모리, cgroup, 링크)은 제외한다.
+- `status`를 실행한 셸에 관한 finding은 제외한다. `policy-permission`, `priority-order`, `memory-lock`, `cpuset`, `cgroup-cpu`, `cgroup-memory`, `secure-exec`, `bind-now`다.
 - 여기서 Fail이 나오면 `status`는 1로 종료된다.
 
 `-w SEC`를 주면 `verify`가 stage를 점유한 스레드의 카운터와 그 CPU의 인터럽트와 softirq를 SEC 간격으로 두 번 읽는다(`api.md` 4절). 스레드를 하나씩 차례로 측정하므로 스레드마다 SEC만큼 걸린다.
