@@ -34,11 +34,11 @@ API는 [`docs/api.md`](docs/api.md)에, 호스트 지연 측정 방법은 [`docs
 
 ## 빌드
 
-ROS 2 Humble과 Jazzy를 지원한다.
+ROS 2 Humble, Jazzy, Lyrical을 지원한다.
 
 ```bash
 git submodule update --init          # thirdparty/nanobind
-source /opt/ros/jazzy/setup.bash
+source /opt/ros/<distro>/setup.bash
 cd <workspace>
 colcon build --symlink-install
 colcon test

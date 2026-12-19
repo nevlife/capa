@@ -24,8 +24,7 @@ add_library(capa_ros src/flux.cpp)
 target_include_directories(capa_ros PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
-target_link_libraries(capa_ros PUBLIC capa_core::capa_core flux_cpp::flux_cpp)
-ament_target_dependencies(capa_ros PUBLIC rclcpp)
+target_link_libraries(capa_ros PUBLIC capa_core::capa_core flux_cpp::flux_cpp rclcpp::rclcpp)
 target_compile_options(capa_ros PRIVATE -Wall -Wextra -Wpedantic -Werror)
 set_target_properties(capa_ros PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -60,8 +59,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_capa_ros test/test_schedule.cpp test/test_chain.cpp
     ENV CAPA_RUN_DIR=${CMAKE_CURRENT_BINARY_DIR}/run)
   if(TARGET test_capa_ros)
-    target_link_libraries(test_capa_ros capa_ros)
-    ament_target_dependencies(test_capa_ros rclcpp std_msgs)
+    target_link_libraries(test_capa_ros capa_ros rclcpp::rclcpp ${std_msgs_TARGETS})
   endif()
 
   add_library(capa_ros_test_components SHARED test/components.cpp)
