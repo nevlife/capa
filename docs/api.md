@@ -524,11 +524,10 @@ RT stage는 주기적으로 block해야 한다.
 - 넘겨주는 스레드를 체인의 `release` stage로 선언하고, RT로 기다리는 쪽보다 높은 우선순위를 준다.
 - nice만 올리는 것(`WQ_HIGHPRI` workqueue는 nice -20)으로는 부족하다. 그 CPU의 RT 스레드가 여전히 먼저 실행된다.
 
-flux를 사용하는 프로세스에는 이런 스레드가 셋 있고, GPU가 있으면 드라이버의 인터럽트 스레드도 있다.
+flux를 사용하는 프로세스에는 이런 스레드가 둘 있고, GPU가 있으면 드라이버의 인터럽트 스레드도 있다.
 
 | 스레드 | 대기를 해제하는 대상 | 선언 |
 | --- | --- | --- |
-| `flux-parker` | 구독한 입력 도착 시 executor의 대기 | `match: {process: <comm>, thread: flux-parker}` |
 | `flux-gpu-wait` | Deferred release 모드에서 GPU 완료 신호가 온 loan | `match: {process: <comm>, thread: flux-gpu-wait}` |
 | `flux-gpu-fd` | dGPU 발행자에 대한 구독자의 attach(fd 교환) | 체인 실행 중 attach가 발생하는 경우에만 |
 | GPU 드라이버의 인터럽트 스레드 | 그 GPU의 모든 완료 신호 대기(PREEMPT_RT나 `threadirqs`에서 스레드가 된다) | `match: {irq: <handler>}`, 이름은 `/sys/kernel/irq/<n>/actions`의 것 |
@@ -544,11 +543,11 @@ capa:
           policy: fifo
           priority: 88
           match: {irq: nvidia}
-        - name: parker
+        - name: gpu_wait
           kind: release
           policy: fifo
           priority: 86
-          match: {process: perception, thread: flux-parker}
+          match: {process: perception, thread: flux-gpu-wait}
         - node: /perception_node
           group: infer
           policy: fifo
