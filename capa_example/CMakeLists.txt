@@ -24,6 +24,12 @@ target_include_directories(chain PRIVATE ${flux_std_adapters_INCLUDE_DIRS})
 target_compile_options(chain PRIVATE -Wall -Wextra -Wpedantic -Werror)
 install(TARGETS chain DESTINATION lib/${PROJECT_NAME})
 
+add_executable(image_pub src/image_pub.cpp)
+target_link_libraries(image_pub flux_cpp::flux_cpp rclcpp::rclcpp ${sensor_msgs_TARGETS})
+target_include_directories(image_pub PRIVATE ${flux_std_adapters_INCLUDE_DIRS})
+target_compile_options(image_pub PRIVATE -Wall -Wextra -Wpedantic -Werror)
+install(TARGETS image_pub DESTINATION lib/${PROJECT_NAME})
+
 # The C++ fences of docs/api.md, compiled so a fence cannot name what does not exist. Never
 # run and never installed.
 add_library(capa_doc_examples STATIC src/doc_api.cpp)

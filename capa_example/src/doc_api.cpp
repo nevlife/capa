@@ -4,10 +4,28 @@
 
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <string>
+#include <thread>
 
-// Compiled, never run. The C++ fences of docs/*/api.*.md are the [doc:] regions below, and
-// scripts/check_doc_examples.py keeps the two the same.
+// Compiled, never run. The C++ fences of README.md and docs/api.md are the [doc:] regions below,
+// and scripts/check_doc_examples.py keeps the two the same.
+
+void doc_readme(
+  flux::PartitionedExecutor & ex, const rclcpp::Node::SharedPtr & node,
+  const rclcpp::CallbackGroup::SharedPtr & group, const std::function<void()> & fn)
+{
+  // [doc:readme]
+  capa::Result<capa::Report> bound = capa::bind("/control_node", "loop");      // this thread
+  capa::Result<std::thread> t = capa::spawn("/perception_node", "infer", fn);  // set before fn
+  capa::Result<void> hooked = capa::flux::bind(ex, *node, group, "grab");      // a flux group
+  // [doc:/readme]
+  if (t) {
+    t->join();
+  }
+  (void)bound;
+  (void)hooked;
+}
 
 void doc_apply(const capa::Spec & spec)
 {

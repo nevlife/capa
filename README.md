@@ -4,17 +4,19 @@ capa는 데이터 경로에 있는 ROS 2 노드 스레드의 스케줄링을 관
 
 capa는 이 파일 전체를 검사한다.
 
-- 두 stage가 CPU를 공유하면 downstream stage의 우선순위가 upstream stage보다 높아야 한다.
+- 두 stage가 CPU를 공유하면 downstream stage의 우선순위가 upstream stage와 같거나 높아야 한다.
 - release 스레드는 자기가 넘겨주는 작업보다 높아야 한다.
 - 더 중요한 체인이 덜 중요한 체인보다 앞선다.
 
 각 스레드는 코드 한 줄로 자기 stage를 적용한다. capa는 적용 전에 호스트 설정을 판정하고, 적용 후에는 커널에서 값을 다시 읽어 확인한다.
 
-```cpp
-capa::bind("/control_node", "loop");                     // this thread
-auto t = capa::spawn("/perception_node", "infer", fn);   // a new thread, set before fn runs
-capa::flux::bind(ex, *node, group, "grab");              // a flux PartitionedExecutor group
+```cpp doc:readme
+capa::Result<capa::Report> bound = capa::bind("/control_node", "loop");     // 이 스레드
+capa::Result<std::thread> t = capa::spawn("/perception_node", "infer", fn);  // 새 스레드. fn 전에 적용한다
+capa::Result<void> hooked = capa::flux::bind(ex, *node, group, "grab");      // flux PartitionedExecutor 그룹
 ```
+
+세 호출은 거절을 반환값으로 알린다. 다른 우선순위로 실행하지 않고 거절하므로, 반환값을 반드시 확인한다([`docs/api.md`](docs/api.md)).
 
 코드 수정이 불가능한 컴포넌트 노드의 스레드에는 컨테이너가 적용한다.
 
@@ -27,14 +29,14 @@ CAPA_SPEC=chain.yaml ros2 run capa_ros capa_component_container
 | `capa_core` | C++17, ROS 없음. 체인 파일(`capa::Spec`), `bind`, `spawn`, `apply_checked`, `preflight`, `verify`, `verify_process` |
 | `capa_ros` | ROS 2 콜백 그룹 스레드용. flux `PartitionedExecutor` 그룹에 적용하는 같은 이름의 함수(`capa/flux.hpp`)와 컴포넌트 컨테이너 `capa_component_container` |
 | `capa_py` | 같은 이름의 Python(`capa`, `capa.flux`)과 `capa` 명령. `capa check`와 `capa status`는 데몬 없이 읽기만 한다([`docs/cli.md`](docs/cli.md)) |
-| `capa_daemon` | Rust로 작성한 `capad`. 파일이 이름으로 지정한 스레드(인터럽트, DDS, SDK 스레드)에 적용하고 reset 자식을 이동한다([`docs/daemon.md`](docs/daemon.md)) |
-| `capa_example` | C++ 예제 `preflight`와 `chain` |
+| `capa_daemon` | Rust로 작성한 `capad`. 파일이 이름으로 지정한 스레드(인터럽트, DDS, SDK 스레드)에 적용하고, RT 권한이 없는 프로세스의 `bind`를 대신 적용하고, reset 자식을 이동한다([`docs/daemon.md`](docs/daemon.md)) |
+| `capa_example` | C++ 예제 `preflight`, `chain`, `image_pub` |
 
 API는 [`docs/api.md`](docs/api.md)에, 호스트 지연 측정 방법은 [`docs/latency.md`](docs/latency.md)에 있다.
 
 ## 빌드
 
-ROS 2 Humble, Jazzy, Lyrical을 지원한다.
+ROS 2 Jazzy와 Lyrical을 지원한다. Python 모듈은 각 배포판의 Python(Jazzy 3.12, Lyrical 3.14)에서 시험했다. `capa_ros`와 `capa_example`은 flux를 사용하므로 flux와 같이 Linux 5.16 이상이 필요하다.
 
 ```bash
 git submodule update --init          # thirdparty/nanobind
@@ -44,7 +46,18 @@ colcon build --symlink-install
 colcon test
 ```
 
-`capa_core`는 ROS 없이도 빌드된다. `libyaml-cpp-dev`를 설치하고 `cmake -S capa_core -B build`를 실행한다. `-DCAPA_FUZZER=ON -DCMAKE_CXX_COMPILER=clang++`을 주면 libFuzzer용 `fuzz_spec`을 빌드하고, 주지 않으면 ctest가 같은 하니스를 고정 corpus로 실행한다.
+`capa_core`는 ROS 없이도 빌드된다. `libyaml-cpp-dev`와 `libgtest-dev`를 설치하고 `cmake -S capa_core -B build`를 실행한다. 테스트를 빌드하지 않으려면 `-DBUILD_TESTING=OFF`를 주며, 이때는 `libgtest-dev`가 필요 없다. `-DCAPA_FUZZER=ON -DCMAKE_CXX_COMPILER=clang++`을 주면 libFuzzer용 `fuzz_spec`을 빌드하고, 주지 않으면 ctest가 같은 하니스를 고정 corpus로 실행한다.
+
+### 사용하는 패키지에서 링크하기
+
+ament 패키지에서 `capa::flux` 함수를 사용하면 `capa_ros`를 링크한다. `capa_ros`가 `capa_core`도 함께 링크한다.
+
+```cmake
+find_package(capa_ros REQUIRED)
+target_link_libraries(my_node capa_ros::capa_ros)
+```
+
+`capa_core`만 사용하면 `find_package(capa_core REQUIRED)`와 `capa_core::capa_core`를 사용한다. ROS 없이 설치한 `capa_core`는 target 이름이 `capa::capa_core`다. `package.xml`에는 링크한 패키지를 `<depend>`로 적는다.
 
 ## flux와의 연결
 

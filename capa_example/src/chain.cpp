@@ -24,13 +24,12 @@ public:
       *this, kTopic, flux::QoS{}, [this](const flux::Frame & f) { on_frame(f); }, {},
       Image::kFingerprint)
   {
-    timer_ = create_wall_timer(std::chrono::seconds(1), [this]() { report(); });
+    // In the stage's group, so the report reads the thread the stage set.
+    timer_ = create_wall_timer(std::chrono::seconds(1), [this]() { report(); }, group_);
   }
 
   auto group() -> rclcpp::CallbackGroup::SharedPtr { return group_; }
   auto subscription() -> flux::Subscription & { return sub_; }
-
-  static constexpr const char * kGroupLabel = "work";
 
 private:
   using Image = sensor_msgs::flux_msg::Image;
@@ -71,8 +70,10 @@ auto main(int argc, char ** argv) -> int
 
     // The whole schedule of this thread is in the file CAPA_SPEC names; the code only says which
     // stage the group is. Unset, this registers nothing.
-    if (const auto bound = capa::flux::bind(ex, *node, node->group(), StageNode::kGroupLabel);
-        !bound) {
+    // [doc:chain]
+    capa::Result<void> bound = capa::flux::bind(ex, *node, node->group(), "work");
+    // [doc:/chain]
+    if (!bound) {
       std::fprintf(stderr, "chain: %s\n", bound.error().what.c_str());
       rclcpp::shutdown();
       return 1;
