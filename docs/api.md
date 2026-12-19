@@ -44,7 +44,7 @@ capa:
 - `bind(target, group="")`는 호출한 스레드에 그 stage를 적용한다. 적용 전에 호스트를 판정하고, 적용 후에 커널에서 값을 되읽는다. ROS 스레드면 `target`은 노드의 전체 이름(`get_fully_qualified_name()`)이고 `group`은 그룹 라벨이다. `name` stage면 `target`에 그 이름을 주고 그룹은 주지 않는다.
 - `spawn(target, group, fn)`은 스레드를 생성해 bind한 뒤 `fn`을 실행하고, stage가 적용된 뒤 반환한다. bind가 거절되면 `fn`은 실행되지 않고 호출자가 거절을 받는다. 새 스레드 안에서 `bind`를 호출하는 대신 이 함수를 사용한다. 새 스레드 안에서 `bind`하면 스레드가 `bind` 줄에 닿을 때까지 스케줄 없이 실행된다.
 - `capa::flux::bind(ex, node, group, label="")`는 executor에 bind를 등록한다. `group`을 맡은 자식 스레드가 첫 콜백 전에 그 stage를 자기에게 적용한다. 거절되면 flux가 훅의 실패를 예외로 받으므로 spin이 예외로 종료된다. stage는 호출 시 찾으므로 라벨 오타는 그 자리에서 거절한다.
-- 프로세스에 RT 권한이 없어 판정이 `policy-permission` 하나로만 막히면, 세 함수 모두 capad에 위임한다.
+- 프로세스에 RT 권한이 없어 판정이 `policy-permission` 하나로만 막히면, 세 함수 모두 capad에 위임한다. 다른 finding도 적용을 막으면 위임하지 않고 거절한다. 예를 들어 hard stage에서는 `memory-lock` Warn도 적용을 막으므로, 메모리를 잠그지 않은 프로세스의 hard stage는 위임되지 않는다(10절 "메모리 잠금").
   - 기록에 요청을 남기고, 스레드가 선언대로 실행될 때까지 최대 5 s 기다린다. capad가 적용하면 `policy-permission`은 Ok로 바뀐다.
   - 5 s 안에 적용되지 않으면 chain의 target과 관계없이 거절한다. 스레드가 파일과 다른 우선순위로 실행되지 않게 하기 위해서다.
   - capad는 체인 파일에 선언된 값만 적용한다.
@@ -62,8 +62,8 @@ capa:
       criticality: 2                # 높을수록 공유 CPU에서 먼저. 기본 0
       stages:
         - name: camera_usb_irq      # ROS 스레드가 아니면 name으로 부른다
-          kind: release             # 일을 넘겨주기만 한다. 먹이는 worker보다 위에서 돈다
-          external: true            # capa가 걸지 않는다. 기본값 50에서 chrt로 올렸다
+          kind: release             # 일을 넘겨주기만 한다. 넘겨받는 worker보다 높게 실행된다
+          external: true            # capa가 적용하지 않는다. 기본값 50에서 chrt로 올렸다
           expect_priority: 85       # external은 어느 CPU에나 올 수 있으므로 모든 worker보다 위
         - node: /camera_node
           group: grab               # 생략 = 노드의 기본 콜백 그룹
@@ -84,6 +84,8 @@ capa:
           cpus: [4]
 ```
 
+파일 맨 위에는 `capa`와 `orma` 두 키만 올 수 있다. 체인은 `capa.chains` 아래에 체인 이름마다 하나씩 적는다. `orma`는 orma의 진단 규칙 자리이고, capa는 그 아래를 읽지 않는다. 맨 위나 `capa` 아래의 다른 키는 거절한다. 맨 위에 `chains`를 둔 이전 형식의 파일은 `chains moved under capa:` 오류로 거절한다.
+
 | 키 | 위치 | 뜻 |
 | --- | --- | --- |
 | `target` | 체인 | `hard` 또는 `soft`. 필수 |
@@ -101,7 +103,7 @@ capa:
 - `kind`: `worker`는 계산하고, `release`는 일을 넘겨주기만 한다. IRQ 스레드, DDS 수신 스레드, 타이머 스레드가 release다.
 - `external`: `expect_priority`(1..99, 0은 미선언)만 적는다. 스레드에 적용하는 진입점은 이 stage를 전부 거절하고, `verify`로 확인한다.
 - `holds`: 이름 없는 콜백 그룹을 그 그룹이 가진 구독이나 서비스로 고른다(5절). 이름은 remap까지 끝난 전체 이름이고, `ros2 node info`가 보여 주는 이름과 같다. `group` 라벨이 있어야 하고, 라벨이 stage의 이름이 된다. external, `match`와 함께 사용하지 않는다.
-- `match`: `thread`와, `process`와 `arg` 중 하나 이상이 필요하다. 사용자 코드 삽입이 불가능한 스레드이고, 데몬 `capad`가 찾아서 적용한다. `bind`와 `apply_checked`는 거절한다(`docs/daemon.md`).
+- `match`: `{irq: <handler>}`이거나, `thread`와 `process`, `arg` 중 하나 이상을 가진다. `irq`는 다른 키와 함께 쓰지 않는다. `policy`와 `cpus` 중 하나 이상이 있어야 한다. 데몬이 적용할 값이 없으면 선언의 의미가 없기 때문이다. 값에는 탭과 줄바꿈을 쓰지 않는다. 사용자 코드 삽입이 불가능한 스레드이고, 데몬 `capad`가 찾아서 적용한다. `bind`와 `apply_checked`는 거절한다(`docs/daemon.md`).
 - `children_cpus`: `cpus`와 `children: reset`이 있어야 하고 `cpus`와 겹치지 않아야 한다.
 
 capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 stage를 이름으로 보고한다.
@@ -152,7 +154,7 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 capa::Options o;
 o.policy = capa::Policy::Fifo;       // Inherit / Other / Fifo / RoundRobin
 o.priority = 70;                     // Fifo/RoundRobin이면 1..99, 아니면 0
-o.cpus = {3};                        // 비우면 affinity를 안 건드린다
+o.cpus = {3};                        // 비우면 affinity를 바꾸지 않는다
 o.children = capa::Children::Reset;  // Reset / Inherit
 
 // 모든 호출이 capa::Result를 돌려준다. 확인한 뒤 * 나 -> 로 값을 읽는다
@@ -169,7 +171,7 @@ if (stage) {
 rep = capa::bind("/perception_node", "infer");  // CAPA_SPEC의 stage
 ```
 
-- `apply_checked(opts, strict=Soft, control_priority=0)`는 `preflight`를 먼저 실행한다. 판정이 적용을 막으면 스레드를 바꾸기 전에 `ErrorKind::Failed`로 거절한다. 통과하면 스레드에 적용하고 커널에서 되읽는다. 되읽은 policy와 priority는 요청과 같아야 하고, 스레드의 CPU는 요청한 CPU 안에 있어야 한다(cpuset이 마스크를 좁힐 가능성이 있다). 어긋나면 거절하며, 이때 스레드는 이미 바뀐 상태다.
+- `apply_checked(opts, strict=Soft, control_priority=0)`는 `preflight`를 먼저 실행한다. 판정이 적용을 막으면 스레드를 바꾸기 전에 `ErrorKind::Failed`로 거절한다. 통과하면 스레드에 적용하고 커널에서 되읽는다. 되읽은 policy, priority, `SCHED_RESET_ON_FORK` 플래그(`children`)는 요청과 같아야 하고, 스레드의 CPU는 요청한 CPU 안에 있어야 한다(cpuset이 마스크를 좁힐 가능성이 있다). 어긋나면 거절하며, 이때 스레드는 이미 바뀐 상태다.
 - `Strictness`는 `Warn` 처리를 정한다. `Soft`면 Warn을 report로 반환하고, `Hard`면 거절한다. `Fail`은 둘 다 거절한다.
 - `apply_checked(stage)`와 `bind`는 stage 전체를 받으므로 체인의 strictness도 함께 받는다. 이때 report의 `priority-order`는 Ok다. 순서는 파일을 읽을 때 검사했기 때문이다.
 - 한 stage에는 스레드 하나만 적용한다. 이 프로세스의 살아 있는 스레드가 stage를 점유한 동안 다른 스레드가 같은 stage를 적용하면 `ErrorKind::InvalidArgument`로 거절한다. 점유한 스레드의 재적용은 허용하고, 점유한 스레드가 종료되면 stage가 해제된다.
@@ -218,7 +220,7 @@ capa::Report spent = capa::verify(stage, tid, std::chrono::seconds(1));  // 카�
 
 `preflight(opts, control_priority=0, strict=Soft)`는 요청 하나를 기준으로 호스트를 판정한다. `strict`는 그 요청을 hard stage로 볼지 soft stage로 볼지 정하고, 아래 finding 몇 개는 hard stage면 Warn, soft stage면 Info다. `apply_checked`와 `bind`는 받은 strictness를 넘긴다.
 
-아래는 `preflight`의 finding이다. 실행되는 finding은 요청에 따라 다르다. 첫 묶음은 RT 정책이 있을 때, 둘째 묶음은 `cpus`가 있을 때 실행되고, 셋째 묶음은 항상 실행된다. 마지막 묶음은 스레드가 속한 프로세스에 관한 것이라 커널 스레드에서는 제외된다. 소스를 읽지 못하면(root 전용 debugfs, lockdown, 다른 사용자의 프로세스) 그 finding은 Unknown이고 Fail이 되지 않는다.
+아래는 `preflight`의 finding이다. 실행되는 finding은 요청에 따라 다르다. 표의 순서대로 `policy-permission`부터 `priority-band`까지는 RT 정책이 있을 때, `cpu-online`부터 `softlockup-watchdog`까지는 `cpus`가 있을 때 실행되고, `kernel-preemption`부터 `memory-lock`까지는 항상 실행된다. `memory-lock`은 커널 스레드면 Ok다. `cgroup-cpu`부터 `bind-now`까지는 스레드가 속한 프로세스에 관한 것이라 커널 스레드에서는 제외된다. 소스를 읽지 못하면(root 전용 debugfs, lockdown, 다른 사용자의 프로세스) 그 finding은 Unknown이고 Fail이 되지 않는다.
 
 | id | 소스 | Fail / Warn / Info |
 | --- | --- | --- |
@@ -254,7 +256,7 @@ capa::Report spent = capa::verify(stage, tid, std::chrono::seconds(1));  // 카�
 | `clocksource` | `current_clocksource` | Warn: `hpet` 또는 `acpi_pm`(읽기 한 번에 약 1 us), Info: `tsc`, `arch_sys_counter`, `kvm-clock`가 아닌 다른 clocksource |
 | `virtualization` | CPU의 `hypervisor` 플래그, `/sys/hypervisor` | Info: 가상 머신이다(측정한 지연은 실제 하드웨어와 무관) |
 | `power-policy` | `power-profiles-daemon`, `tuned`, `thermald`, `platform_profile`, `/etc/nvpmodel.conf` | Info: preflight 뒤에 클럭이나 online CPU를 바꿀 가능성이 있는 것이 있다 |
-| `memory-lock` | `/proc/<pid>/status`의 `VmLck` | Warn: 잠긴 메모리가 없어 page fault 시 지연에 상한이 없다 |
+| `memory-lock` | `/proc/<pid>/status`의 `VmLck` | Warn: 잠긴 메모리가 없어 page fault 시 지연에 상한이 없다. strictness와 관계없이 Warn이므로 hard stage는 거절된다(10절 "메모리 잠금") |
 | `cgroup-cpu` | cgroup을 따라 올라간 `cpu.max` | Warn: quota 안에서 SCHED_OTHER 스레드(stage 자신이나 reset 자식)가 실행된다 |
 | `cgroup-memory` | `memory.high`, `memory.max`, `memory.swap.max`, `systemd-oomd` | Info: `memory.high`가 설정되어 있거나 oomd가 실행 중이다 |
 | `secure-exec` | `/proc/<pid>/auxv`의 `AT_SECURE` | Warn: ld.so가 `LD_PRELOAD`를 버렸다(10절) |
@@ -433,7 +435,7 @@ CAPA_SPEC=chain.yaml ros2 run capa_ros capa_component_container --ros-args -r __
 - 거절: 기준은 `apply_checked`와 같다. soft 체인은 Fail에서, hard 체인은 Warn과 Fail에서 거절한다. `capa::flux::bind`가 거절될 때 `spin()`이 오류를 내는 것과 같은 방식이고, 그래서 파일과 다른 스케줄로 실행되는 스레드가 남지 않는다.
 - 파일이 규칙에 어긋나면 컨테이너가 시작하지 않는다. 파일은 시작 시 한 번 읽는다.
 - 프로세스 이름(comm)은 매니저 노드 이름의 앞 15 B다. 그래서 `capad`의 `match: {process: ...}`로 컨테이너마다 다른 스레드를 선택 가능하다.
-- `holds: {subscription: ...}`는 rclcpp 구독과, `Subscription::add_to_callback_group`으로 그룹에 넣은 flux 구독을 본다. flux `message_filters::Subscriber`와 agnocast 구독은 보지 못한다.
+- `holds: {subscription: ...}`는 rclcpp 구독과, `Subscription::add_to_callback_group`으로 그룹에 넣은 flux 구독을 본다. `PartitionedExecutor::add(sub, group)`으로 executor에 넣은 flux 구독은 그룹에 들어가지 않으므로 보지 못한다. flux `message_filters::Subscriber`와 agnocast 구독도 보지 못한다.
 
 훅을 직접 등록하는 컨테이너는 아래 함수를 사용한다.
 
@@ -448,7 +450,7 @@ if (st && *st != nullptr) {
 
 - `bind_declared(ex, node)`는 `node`(`NodeBaseInterface`)의 그룹 중 `Spec::declared`가 stage를 찾은 그룹마다 bind를 등록한다. 로드한 노드마다 `spin()` 전에 한 번 호출한다. 호출 뒤에 생긴 그룹에는 등록하지 않는다. 라벨만 있는 stage는 적용하지 않으며, 그런 stage는 `bind`로 적용한다. `CAPA_SPEC`이 없으면 아무것도 등록하지 않는다.
 - `declared(spec, node, group)`는 그룹 하나의 stage를 반환하고, 없으면 null이다. 노드의 그룹 전부를 보고 판정하므로 `Spec::declared`와 결과가 같다. `group`이 `node`의 것이 아니면 거절한다. 훅이 없는 executor를 사용하면 그룹의 스레드에서 이 함수를 호출하고, 받은 stage로 `apply_checked`한다. 노드의 그룹 목록 락을 획득하므로 `for_each_callback_group` 안에서 호출하지 않는다.
-- `content(node, group)`는 그룹이 가진 것을 반환한다. rclcpp 구독의 토픽 이름, 서비스 이름, `add_to_callback_group`으로 넣은 flux 구독의 토픽 이름이다. flux `message_filters::Subscriber`와 agnocast 구독은 여기에 없으므로, 그런 구독을 가진 호출자는 토픽을 더해 `Spec::declared`를 직접 호출한다.
+- `content(node, group)`는 그룹이 가진 것을 반환한다. rclcpp 구독의 토픽 이름, 서비스 이름, `add_to_callback_group`으로 넣은 flux 구독의 토픽 이름이다. `PartitionedExecutor::add(sub, group)`으로 넣은 flux 구독, flux `message_filters::Subscriber`, agnocast 구독은 여기에 없으므로, 그런 구독을 가진 호출자는 토픽을 더해 `Spec::declared`를 직접 호출한다.
 
 ## 6. Python
 
@@ -524,13 +526,15 @@ RT stage는 주기적으로 block해야 한다.
 - 넘겨주는 스레드를 체인의 `release` stage로 선언하고, RT로 기다리는 쪽보다 높은 우선순위를 준다.
 - nice만 올리는 것(`WQ_HIGHPRI` workqueue는 nice -20)으로는 부족하다. 그 CPU의 RT 스레드가 여전히 먼저 실행된다.
 
-flux를 사용하는 프로세스에는 이런 스레드가 둘 있고, GPU가 있으면 드라이버의 인터럽트 스레드도 있다.
+flux의 GPU 기능을 사용하는 프로세스에는 이런 스레드가 생긴다. CPU 메모리 채널만 사용하는 프로세스에는 없다.
 
-| 스레드 | 대기를 해제하는 대상 | 선언 |
-| --- | --- | --- |
-| `flux-gpu-wait` | Deferred release 모드에서 GPU 완료 신호가 온 loan | `match: {process: <comm>, thread: flux-gpu-wait}` |
-| `flux-gpu-fd` | dGPU 발행자에 대한 구독자의 attach(fd 교환) | 체인 실행 중 attach가 발생하는 경우에만 |
-| GPU 드라이버의 인터럽트 스레드 | 그 GPU의 모든 완료 신호 대기(PREEMPT_RT나 `threadirqs`에서 스레드가 된다) | `match: {irq: <handler>}`, 이름은 `/sys/kernel/irq/<n>/actions`의 것 |
+| 스레드 | 생기는 조건과 개수 | 대기를 해제하는 대상 | 선언 |
+| --- | --- | --- | --- |
+| `flux-gpu-wait` | `Deferred`나 완료 신호 대기 상한을 사용하는 스트림마다 하나 | 그 스트림에서 GPU 완료 신호가 온 loan | 스트림이 하나일 때만 `match: {process: <comm>, thread: flux-gpu-wait}` |
+| `flux-gpu-fd` | dGPU 메모리를 내보내는 발행자 쪽 객체마다 하나 | 구독자의 attach(fd 교환) | 체인 실행 중 attach가 발생하는 경우에만 |
+| GPU 드라이버의 인터럽트 스레드 | PREEMPT_RT나 `threadirqs`에서 GPU마다 | 그 GPU의 모든 완료 신호 대기 | `match: {irq: <handler>}`, 이름은 `/sys/kernel/irq/<n>/actions`의 것 |
+
+`match`는 정확히 한 스레드를 찾을 때만 적용된다. 같은 프로세스에 같은 이름의 스레드가 둘 이상이면 capad는 아무것도 적용하지 않고 보고한다(`docs/daemon.md`). 그래서 `flux-gpu-wait`를 `match`로 선언하는 것은 그 프로세스에 해당 스트림이 하나일 때만 가능하다. 아래 예는 `perception` 프로세스에 `Deferred` 스트림이 하나인 경우다.
 
 ```yaml
 capa:
@@ -568,14 +572,14 @@ PREEMPT_RT에서 타이머는 두 문맥 중 하나에서 만료된다.
 
 그래서 RT stage가 자기 CPU에서 `ktimers`의 실행을 막으면, 그 CPU에 있는 SCHED_OTHER executor의 ROS timer와 timerfd 주기 루프가 늦어진다. RT stage의 주기 대기는 timerfd가 아니라 `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, ...)`이나 futex timeout으로 한다.
 
-### 우선순위 대역
+### 우선순위 고르기
 
-| 대역 | 용도 |
-| --- | --- |
-| 99 | 커널의 watchdog과 stopper 작업. stage에는 사용하지 않는다(`priority-band`) |
-| 85..94 | RT stage에 일을 넘기는 인터럽트 스레드 |
-| 80..89 | 주 RT stage |
-| 50..79 | 그 밖의 인터럽트 스레드(커널 기본값 50) |
+capa는 정해진 우선순위 대역을 두지 않는다. 값은 파일 규칙(2절)이 검사하고, 아래 두 가지만 커널이 정한다.
+
+- 99는 커널의 watchdog과 stopper 작업의 우선순위다. stage에는 사용하지 않는다(`priority-band`).
+- 인터럽트 스레드는 커널 기본값 50으로 실행된다. stage가 50 이상이면 그 CPU의 인터럽트 스레드보다 먼저 실행되므로, stage에 일을 넘기는 인터럽트 스레드는 release stage로 선언하고 그 stage보다 높인다.
+
+이 문서의 우선순위 값(55, 70, 80, 86, 88 등)은 규칙을 보여 주기 위한 예이고 권장 값이 아니다.
 
 ### `nohz_full`
 
@@ -585,9 +589,15 @@ PREEMPT_RT에서 타이머는 두 문맥 중 하나에서 만료된다.
 - tick이 멈췄는지는 `verify`의 window로 확인한다. 멈췄으면 local timer 인터럽트가 초당 약 1번이다.
 - `nohz_full` CPU에서는 softlockup watchdog이 기본으로 비활성화되어 있어서, 잠들지 않는 stage가 있어도 커널이 보고하지 않는다.
 
+### 메모리 잠금
+
+`memory-lock` finding은 스레드의 프로세스에 잠긴 메모리(`VmLck`)가 없으면 Warn이다. Warn은 hard stage의 적용을 막으므로, hard stage를 적용하는 프로세스는 `bind`, `spawn`, `capa::flux::bind`보다 먼저 `mlockall(MCL_CURRENT | MCL_FUTURE)`을 호출한다. 이 Warn은 `policy-permission`이 아니므로 capad 위임도 막는다(1절). soft stage에서는 보고만 한다.
+
+일반 사용자가 `mlockall`로 프로세스 전체를 잠그려면 `RLIMIT_MEMLOCK`이 그 프로세스의 메모리보다 커야 한다. systemd 유닛의 `LimitMEMLOCK=`이나 `limits.conf`의 `memlock`으로 설정한다. 한도를 넘으면 `mlockall`이 `ENOMEM`으로 실패한다.
+
 ### 권한
 
-RT 권한은 `RLIMIT_RTPRIO`로 준다. systemd 유닛의 `LimitRTPRIO=`나 `limits.conf`의 `rtprio`로 설정한다. `setcap cap_sys_nice+ep`로 주지 않는다. file capability가 설정된 `exec`는 secure-exec가 되어 ld.so가 `LD_PRELOAD`와 `LD_LIBRARY_PATH`를 경고 없이 버리고, 미리 로드하는 tracer(orma, lttng-ust)가 로드되지 않는다(`secure-exec`).
+RT 권한은 `RLIMIT_RTPRIO`로 준다. systemd 유닛의 `LimitRTPRIO=`나 `limits.conf`의 `rtprio`로 설정한다. 메모리 잠금 한도는 위의 "메모리 잠금"에 있다. `setcap cap_sys_nice+ep`로 주지 않는다. file capability가 설정된 `exec`는 secure-exec가 되어 ld.so가 `LD_PRELOAD`와 `LD_LIBRARY_PATH`를 경고 없이 버리고, 미리 로드하는 tracer(orma, lttng-ust)가 로드되지 않는다(`secure-exec`).
 
 ### lazy binding
 
