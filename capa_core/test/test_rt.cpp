@@ -12,8 +12,11 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -50,6 +53,40 @@ struct RestoreThread
     ::sched_setaffinity(0, sizeof set, &set);
   }
 };
+
+// A kernel thread this process can see, by the kernel's PF_KTHREAD flag (stat field 9). A
+// container's own PID namespace holds none.
+auto visible_kernel_thread() -> std::optional<int>
+{
+  constexpr unsigned long pf_kthread = 0x00200000;
+  for (const auto & entry : std::filesystem::directory_iterator("/proc")) {
+    const std::string name = entry.path().filename().string();
+    if (name.find_first_not_of("0123456789") != std::string::npos) {
+      continue;
+    }
+    std::ifstream in(entry.path() / "stat");
+    std::string stat;
+    std::getline(in, stat);
+    const auto paren = stat.rfind(')');
+    if (paren == std::string::npos) {
+      continue;
+    }
+    std::istringstream rest(stat.substr(paren + 1));
+    std::string state;
+    long ppid = 0;
+    long pgrp = 0;
+    long session = 0;
+    long tty = 0;
+    long tpgid = 0;
+    unsigned long flags = 0;
+    if (
+      (rest >> state >> ppid >> pgrp >> session >> tty >> tpgid >> flags) &&
+      (flags & pf_kthread) != 0) {
+      return std::stoi(name);
+    }
+  }
+  return std::nullopt;
+}
 
 }  // namespace
 
@@ -483,7 +520,11 @@ TEST(Preflight, MemoryLockIsJudgedOnTheTargetsProcess)
   EXPECT_EQ(mine.find("memory-lock")->verdict, capa::Verdict::Warn)
     << "this test process locks no memory, so its own verdict must differ";
 
-  const capa::Report kthread = must(capa::detail::preflight_to(2, o, 0));  // kthreadd
+  const auto kernel = visible_kernel_thread();
+  if (!kernel) {
+    GTEST_SKIP() << "no kernel thread in this PID namespace (a container) to judge";
+  }
+  const capa::Report kthread = must(capa::detail::preflight_to(*kernel, o, 0));
   ASSERT_NE(kthread.find("memory-lock"), nullptr);
   EXPECT_EQ(kthread.find("memory-lock")->verdict, capa::Verdict::Ok) << kthread.to_string();
 }
