@@ -52,6 +52,7 @@ ament_export_dependencies(capa_core flux_cpp rclcpp)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(class_loader REQUIRED)
   find_package(composition_interfaces REQUIRED)
   find_package(rclcpp_components REQUIRED)
   find_package(std_msgs REQUIRED)
@@ -69,7 +70,7 @@ if(BUILD_TESTING)
     ENV CAPA_RUN_DIR=${CMAKE_CURRENT_BINARY_DIR}/run)
   if(TARGET test_component_container)
     target_link_libraries(test_component_container capa_component_manager
-      ${composition_interfaces_TARGETS} ${std_msgs_TARGETS})
+      class_loader::class_loader ${composition_interfaces_TARGETS} ${std_msgs_TARGETS})
     target_compile_definitions(test_component_container PRIVATE
       CAPA_TEST_COMPONENTS="$<TARGET_FILE:capa_ros_test_components>")
     add_dependencies(test_component_container capa_ros_test_components)

@@ -2,6 +2,7 @@
 #include "capa/flux.hpp"
 #include "component_manager.hpp"
 
+#include <class_loader/class_loader_core.hpp>
 #include <composition_interfaces/srv/load_node.hpp>
 #include <rclcpp/rclcpp.hpp>
 
@@ -125,6 +126,11 @@ class Container : public ::testing::Test
 protected:
   void start(const std::string & spec)
   {
+    // class_loader's graveyard of unloaded factories, made before the component library is opened
+    // so that it is destroyed after it. Otherwise, on class_loader 2.9 (Lyrical), the library's
+    // factory reads the freed graveyard at exit: the library stays mapped after its unload (unique
+    // symbols), and a stock ComponentManager does the same.
+    class_loader::impl::getMetaObjectGraveyard();
     path_ = "/tmp/capa_container_" + std::to_string(::getpid()) + ".yaml";
     std::ofstream(path_) << spec;
     ::setenv("CAPA_SPEC", path_.c_str(), 1);
