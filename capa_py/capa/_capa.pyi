@@ -26,6 +26,10 @@ class Children(enum.Enum):
     Inherit = 1
 
 class DeadlineScope:
+    """
+    For a with block only: it is the state of the thread that enters it. Ended on another thread, by __exit__ (which raises RuntimeError) or by the garbage collector, it changes neither thread.
+    """
+
     def __init__(self, age: datetime.timedelta) -> None: ...
 
     def __enter__(self) -> DeadlineScope: ...
@@ -33,6 +37,8 @@ class DeadlineScope:
     def __exit__(self, exc_type: object | None, exc: object | None, traceback: object | None) -> None: ...
 
     def left(self) -> datetime.timedelta | None: ...
+
+FAR_DEADLINES: int = 10
 
 class Finding:
     @property
@@ -214,6 +220,9 @@ class StampScope:
     @property
     def first_unstamped(self) -> bool: ...
 
+    @property
+    def first_far(self) -> bool: ...
+
 class Strictness(enum.Enum):
     Soft = 0
 
@@ -260,13 +269,23 @@ def bindings() -> list[Binding]: ...
 
 def current() -> ThreadState: ...
 
+def deadline_left() -> datetime.timedelta | None: ...
+
+def deadline_order_fallbacks() -> int: ...
+
+def late(stage: Stage) -> int: ...
+
 def observe(tid: int) -> ThreadState: ...
+
+def oldest_stamp(oldest: int | None, stamp: int | None) -> int | None: ...
 
 @overload
 def preflight(opts: Options, control_priority: int = 0, strict: Strictness = Strictness.Soft) -> Report: ...
 
 @overload
 def preflight(spec: Spec) -> Report: ...
+
+def refused_raises(stage: Stage) -> int: ...
 
 def this_tid() -> int:
     """The kernel tid; threading.get_ident() is not this number."""

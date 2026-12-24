@@ -12,10 +12,15 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <new>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -36,11 +41,36 @@ auto cpu_text(const std::vector<std::uint32_t> & cpus) -> std::string
   return "[" + out + "]";
 }
 
-// `with` decides when the scope starts and ends; the garbage collector would not.
+// `with` decides when the scope starts and ends; the garbage collector would not. The scope is the
+// entering thread's state: ended on another thread, by __exit__ or by the collector, it touches
+// neither thread, so it is dropped without its destructor (its members hold nothing).
 struct DeadlineWith
 {
-  std::chrono::nanoseconds age{0};
-  std::optional<capa::DeadlineScope> scope;
+  explicit DeadlineWith(std::chrono::nanoseconds a) noexcept : age(a) {}
+  DeadlineWith(const DeadlineWith &) = delete;
+  auto operator=(const DeadlineWith &) -> DeadlineWith & = delete;
+  DeadlineWith(DeadlineWith &&) = delete;
+  auto operator=(DeadlineWith &&) -> DeadlineWith & = delete;
+  ~DeadlineWith() { end(); }
+
+  void enter()
+  {
+    end();
+    scope = new (storage.data()) capa::DeadlineScope(age);
+    entered = std::this_thread::get_id();
+  }
+  void end() noexcept
+  {
+    if (scope != nullptr && entered == std::this_thread::get_id()) {
+      scope->~DeadlineScope();
+    }
+    scope = nullptr;
+  }
+
+  std::chrono::nanoseconds age;
+  alignas(capa::DeadlineScope) std::array<std::byte, sizeof(capa::DeadlineScope)> storage{};
+  capa::DeadlineScope * scope = nullptr;
+  std::thread::id entered;
 };
 
 // capa.flux's hook around each flux callback, as capa::flux's.
@@ -238,29 +268,37 @@ NB_MODULE(_capa, m)  // NOLINT(modernize-use-trailing-return-type): the macro wr
       return unwrap(capa::bind_declared(target, group));
     },
     "target"_a, "group"_a = "");
-  nb::class_<DeadlineWith>(m, "DeadlineScope")
+  nb::class_<DeadlineWith>(
+    m, "DeadlineScope",
+    "For a with block only: it is the state of the thread that enters it. Ended on another "
+    "thread, by __exit__ (which raises RuntimeError) or by the garbage collector, it changes "
+    "neither thread.")
     .def(
       "__init__",
-      [](DeadlineWith * self, std::chrono::nanoseconds age) {
-        new (self) DeadlineWith{age, std::nullopt};
-      },
+      [](DeadlineWith * self, std::chrono::nanoseconds age) { new (self) DeadlineWith(age); },
       "age"_a)
     .def(
       "__enter__",
       [](DeadlineWith & self) -> DeadlineWith & {
-        self.scope.emplace(self.age);
+        self.enter();
         return self;
       },
       nb::rv_policy::reference)
     .def(
       "__exit__",
       [](DeadlineWith & self, const nb::handle &, const nb::handle &, const nb::handle &) {
-        self.scope.reset();
+        if (self.scope != nullptr && self.entered != std::this_thread::get_id()) {
+          throw std::runtime_error("capa: a DeadlineScope ends on the thread that entered it");
+        }
+        self.end();
       },
       "exc_type"_a.none(), "exc"_a.none(), "traceback"_a.none())
     .def("left", [](const DeadlineWith & self) {
-      return self.scope ? self.scope->left() : std::nullopt;
+      return self.scope != nullptr ? self.scope->left() : std::nullopt;
     });
+  m.def("deadline_left", &capa::deadline_left);
+  m.def("refused_raises", &capa::refused_raises, "stage"_a);
+  m.def("deadline_order_fallbacks", &capa::deadline_order_fallbacks);
   nb::class_<StampWith>(m, "StampScope")
     .def(
       "__init__",
@@ -281,10 +319,15 @@ NB_MODULE(_capa, m)  // NOLINT(modernize-use-trailing-return-type): the macro wr
         self.scope.reset();
       },
       "exc_type"_a.none(), "exc"_a.none(), "traceback"_a.none())
-    .def_prop_ro("first_unstamped", [](const StampWith & self) {
-      return self.scope && self.scope->first_unstamped();
-    });
+    .def_prop_ro(
+      "first_unstamped",
+      [](const StampWith & self) { return self.scope && self.scope->first_unstamped(); })
+    .def_prop_ro(
+      "first_far", [](const StampWith & self) { return self.scope && self.scope->first_far(); });
+  m.def("oldest_stamp", &capa::detail::oldest_stamp, "oldest"_a.none(), "stamp"_a.none());
+  m.attr("FAR_DEADLINES") = capa::detail::kFarDeadlines;
   m.def("unstamped", &capa::detail::unstamped, "stage"_a);
+  m.def("late", &capa::detail::late, "stage"_a);
   m.def("current", &capa::current);
   m.def("this_tid", &capa::this_tid, "The kernel tid; threading.get_ident() is not this number.");
   m.def("observe", [](int tid) { return unwrap(capa::observe(tid)); }, "tid"_a);

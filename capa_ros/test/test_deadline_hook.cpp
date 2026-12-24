@@ -242,3 +242,84 @@ TEST_F(DeadlineHook, AJoinRunsByItsOldestStamp)
   stop();
   EXPECT_EQ(at(), (std::vector<int>{20, 16}));
 }
+
+// A Join's latest input hands the same frame to every run: its stamp says nothing of the run's
+// age. A run whose consumed input has no stamp (one never set reads 0) is unstamped.
+TEST_F(DeadlineHook, AJoinsLatestInputDoesNotSetTheAge)
+{
+  auto pa = imu_pub("latest_a");
+  auto pp = imu_pub("latest_p");
+  flux::Subscription a(*node(), topic("latest_a"), 4, nullptr, {}, Imu::kFingerprint);
+  flux::Subscription pose(*node(), topic("latest_p"), 4, nullptr, {}, Imu::kFingerprint);
+  flux::JoinOptions o;
+  o.latest = {&pose};
+  flux::Join join(
+    {&a}, [this](std::vector<flux::Frame> &) { record(capa::current().priority); }, o);
+  flux::PartitionedExecutor ex;
+  ex.add(join, group());
+  ex.add_node(node());
+  must(capa::flux::bind(ex, *node(), group(), "work"));
+  const std::uint64_t before = capa::flux::unstamped(stage());
+  spin(ex, {&a, &pose});
+  send(pp, 200ms);
+  send(pa, 0ms);
+  ASSERT_TRUE(ran(1));
+  auto unset = Imu::build__(pa);
+  unset.set__header__stamp(0, 0);
+  ASSERT_EQ(unset.commit__(), flux::Published::Ok);
+  ASSERT_TRUE(ran(2));
+  stop();
+  EXPECT_EQ(at(), (std::vector<int>{16, 20}));
+  EXPECT_EQ(capa::flux::unstamped(stage()) - before, 1U);
+}
+
+// The group already has a callback hook, so capa's is refused: the thread is left as capa found
+// it rather than bound without the hook.
+TEST_F(DeadlineHook, ARefusedCallbackHookLeavesTheGroupUnbound)
+{
+  auto pub = imu_pub("refused");
+  flux::Subscription sub(
+    *node(), topic("refused"), 4, [this](const flux::Frame &) { record(capa::current().priority); },
+    {}, Imu::kFingerprint);
+  flux::PartitionedExecutor ex;
+  ex.add(sub, group());
+  ex.add_node(node());
+  ex.on_callback(
+    group(), [](const flux::Frame *, std::size_t, std::size_t, const auto & run) { run(); });
+  const int unbound = capa::current().priority;
+  EXPECT_EQ(
+    kind_of(capa::flux::bind(ex, *node(), group(), "work")), capa::ErrorKind::InvalidArgument);
+  spin(ex, {&sub});
+  send(pub, 0ms);
+  ASSERT_TRUE(ran(1));
+  stop();
+  EXPECT_EQ(at(), std::vector<int>{unbound});
+}
+
+// A frame past its deadline runs at the stage's priority and is counted; deadline_left() tells the
+// callback, which may skip it.
+TEST_F(DeadlineHook, ACallbackPastItsDeadlineIsCountedAndSeesItsTimeLeft)
+{
+  auto pub = imu_pub("late");
+  flux::Subscription sub(
+    *node(), topic("late"), 4,
+    [this](const flux::Frame &) {
+      record(capa::current().priority);
+      const auto left = capa::deadline_left();
+      record(!left ? 0 : *left < 0ns ? -1 : 1);
+    },
+    {}, Imu::kFingerprint);
+  flux::PartitionedExecutor ex;
+  ex.add(sub, group());
+  ex.add_node(node());
+  must(capa::flux::bind(ex, *node(), group(), "work"));
+  const std::uint64_t before = capa::flux::late(stage());
+  spin(ex, {&sub});
+  send(pub, 10ms);
+  ASSERT_TRUE(ran(2));
+  send(pub, 60ms);
+  ASSERT_TRUE(ran(4));
+  stop();
+  EXPECT_EQ(at(), (std::vector<int>{16, 1, 20, -1}));
+  EXPECT_EQ(capa::flux::late(stage()) - before, 1U);
+}

@@ -569,3 +569,221 @@ def test_without_the_module_the_thread_sets_its_own_levels(tmp_path, monkeypatch
     t.start()
     t.join(timeout=5.0)
     assert got == [(capa.Verdict.Info, f"no {missing}: five levels set by the thread itself"), 16]
+
+
+DEADLINE_A = (
+    "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 50\n      stages:\n"
+    "        - {node: /a, policy: fifo, priority: 20}\n"
+    "    d:\n      target: soft\n      deadline_ms: 100\n      stages:\n"
+    "        - {node: /b, policy: fifo, priority: 20}\n"
+)
+
+
+@pytest.fixture
+def deadline_a(tmp_path, monkeypatch):
+    """/a (50 ms) and /b (100 ms) at priority 20, any cpu: a step is 10 ms."""
+    path = tmp_path / "deadline.yaml"
+    path.write_text(DEADLINE_A)
+    monkeypatch.setenv("CAPA_SPEC", str(path))
+    stage = capa.Spec.load().stage("/a")
+    if capa.preflight(stage.opts).find("policy-permission").verdict != capa.Verdict.Ok:
+        pytest.skip("capa-cap:rtprio no SCHED_FIFO here")
+    return stage
+
+
+def on_thread(fn):
+    out = []
+    error = []
+
+    def run():
+        try:
+            out.append(fn())
+        except BaseException as e:  # noqa: B036 raised below
+            error.append(e)
+
+    t = threading.Thread(target=run)
+    t.start()
+    t.join(timeout=10.0)
+    if error:
+        raise error[0]
+    return out[0]
+
+
+def test_no_other_stage_sits_in_the_band_below_a_deadline_stage(tmp_path):
+    path = tmp_path / "band.yaml"
+    path.write_text(
+        "capa:\n  chains:\n"
+        "    x:\n      target: soft\n      deadline_ms: 100\n      stages:\n"
+        "        - {node: /x, policy: fifo, priority: 50, cpus: [5]}\n"
+        "    y:\n      target: soft\n      stages:\n"
+        "        - {node: /y, policy: fifo, priority: 47, cpus: [5]}\n"
+    )
+    with pytest.raises(RuntimeError, match=r"/y \(47\) runs inside the band of /x \(44 to 50\)"):
+        capa.Spec.load(str(path))
+    path.write_text(path.read_text().replace("priority: 47", "priority: 43"))
+    assert capa.Spec.load(str(path)).stage("/y") is not None
+
+
+def test_a_refused_raise_is_retried_by_the_next_scope(deadline_a):
+    import resource
+
+    old = resource.getrlimit(resource.RLIMIT_RTPRIO)
+
+    def raise_finding():
+        return capa.verify(deadline_a, capa.this_tid()).find("deadline-raise").verdict
+
+    def worker():
+        capa.bind("/a")
+        refused = capa.refused_raises(deadline_a)
+        try:
+            with capa.DeadlineScope(timedelta(0)):
+                resource.setrlimit(resource.RLIMIT_RTPRIO, (10, old[1]))
+        finally:
+            stuck = (capa.current().priority, raise_finding())
+            resource.setrlimit(resource.RLIMIT_RTPRIO, old)
+        with capa.DeadlineScope(timedelta(milliseconds=45)) as scope:
+            nxt = (capa.current().priority, scope.left())
+        after = (capa.current().priority, raise_finding())
+        return stuck, nxt, after, capa.refused_raises(deadline_a) - refused
+
+    assert on_thread(worker) == (
+        (16, capa.Verdict.Warn),
+        (20, timedelta(milliseconds=5)),
+        (20, capa.Verdict.Ok),
+        1,
+    )
+
+
+def test_ages_at_the_ends_of_their_range_do_not_overflow(deadline_a):
+    # The most negative age a timedelta gives in nanoseconds; 50 ms minus it is past the range.
+    oldest = timedelta(days=-106752, seconds=763, microseconds=145225)
+
+    def worker():
+        capa.bind("/a")
+        at = []
+        with capa.DeadlineScope(oldest):
+            at.append(capa.current().priority)
+        for stamp, now in ((2**63, 1), (2**64 - 1, 2**63 - 1), (1, 2**63 - 1), (1, -(2**63))):
+            with capa._capa.StampScope(stamp, now):
+                at.append(capa.current().priority)
+        return at
+
+    assert on_thread(worker) == [16, 16, 16, 20, 16]
+
+
+def test_binding_inside_an_open_scope_is_refused(deadline_a):
+    def worker():
+        capa.bind("/a")
+        with capa.DeadlineScope(timedelta(0)):
+            with pytest.raises(ValueError, match="inside an open DeadlineScope"):
+                capa.bind("/b")
+            inside = capa.current().priority
+        capa.bind("/b")
+        return inside, capa.current().priority
+
+    assert on_thread(worker) == (16, 20)
+
+
+# A scope entered by hand and ended elsewhere, by __exit__ or by the garbage collector, changes
+# neither thread: it belongs to the thread that entered it.
+def test_a_scope_ended_on_another_thread_leaves_both_threads_alone(deadline_a):
+    entered = {}
+    go = threading.Event()
+    done = threading.Event()
+
+    def owner():
+        capa.bind("/a")
+        scope = capa.DeadlineScope(timedelta(0))
+        scope.__enter__()
+        entered["scope"] = scope
+        entered["owner"] = capa.current().priority
+        go.set()
+        done.wait(10.0)
+        entered["owner after"] = capa.current().priority
+        scope.__exit__(None, None, None)
+        entered["owner ended"] = capa.current().priority
+
+    def other():
+        try:
+            return ended_elsewhere()
+        finally:
+            done.set()
+
+    def ended_elsewhere():
+        capa.bind("/b")
+        go.wait(10.0)
+        with capa.DeadlineScope(timedelta(0)):
+            before = capa.current().priority
+            with pytest.raises(RuntimeError, match="the thread that entered it"):
+                entered["scope"].__exit__(None, None, None)
+            # Entered on a thread that is not bound, and dropped here.
+            stray = []
+            t = threading.Thread(
+                target=lambda: stray.append(capa.DeadlineScope(timedelta(0)).__enter__())
+            )
+            t.start()
+            t.join(10.0)
+            stray.clear()
+            after = capa.current().priority
+        return before, after
+
+    t = threading.Thread(target=owner)
+    t.start()
+    assert on_thread(other) == (16, 16)
+    t.join(10.0)
+    assert (entered["owner"], entered["owner after"], entered["owner ended"]) == (16, 16, 20)
+
+
+def test_deadline_left_is_the_innermost_open_scopes_left(deadline_a):
+    def worker():
+        got = []
+        with capa.DeadlineScope(timedelta(0)):
+            got.append(capa.deadline_left())
+        capa.bind("/a")
+        got.append(capa.deadline_left())
+        with capa.DeadlineScope(timedelta(milliseconds=20)):
+            got.append(capa.deadline_left())
+            with capa.DeadlineScope(timedelta(milliseconds=55)):
+                got.append(capa.deadline_left())
+            got.append(capa.deadline_left())
+        got.append(capa.deadline_left())
+        return got
+
+    ms = timedelta(milliseconds=1)
+    assert on_thread(worker) == [None, None, 30 * ms, -5 * ms, 30 * ms, None]
+
+
+# A header nobody filled reads 0, which is no stamp rather than the oldest one.
+def test_a_stamp_of_zero_is_no_stamp():
+    oldest = capa._capa.oldest_stamp
+    assert oldest(None, 0) is None
+    assert oldest(None, None) is None
+    assert oldest(None, 5) == 5
+    assert oldest(5, 0) == 5
+    assert oldest(5, None) == 5
+    assert oldest(5, 3) == 3
+    assert oldest(3, 5) == 3
+
+
+# A device that opens but refuses REGISTER: the thread keeps its own levels, and that is no
+# fallback. In a child, since the process keeps the device open once it opened it.
+def test_a_refused_registration_leaves_the_thread_on_its_own_levels(deadline_a, monkeypatch):
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("CAPA_EDF_DEVICE", "/dev/null")
+    child = (
+        "import threading, capa\n"
+        "from datetime import timedelta\n"
+        "out = []\n"
+        "def worker():\n"
+        "    f = capa.bind('/a').find('deadline-order')\n"
+        "    with capa.DeadlineScope(timedelta(0)):\n"
+        "        out.append((str(f.verdict), f.detail.split(':')[0], capa.current().priority))\n"
+        "t = threading.Thread(target=worker)\n"
+        "t.start()\n"
+        "t.join()\n"
+        "print(out[0], capa.deadline_order_fallbacks())\n"
+    )
+    got = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, check=True)
+    assert got.stdout.strip() == "('Verdict.Warn', 'capa_edf group 0, top 19', 16) 0"

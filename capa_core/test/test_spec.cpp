@@ -4,16 +4,19 @@
 #include <gtest/gtest.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -1460,7 +1463,8 @@ TEST(Deadline, TheOrderRulesCountTheLowestPriority)
   EXPECT_NE(err(26).find("/h (20 to 26)"), std::string::npos) << err(26);
   EXPECT_EQ(err(27), "<loaded>");
 
-  // An external upstream stage above 14 would preempt the worker at 14 to 20.
+  // An external upstream stage above 14 would preempt the worker at 14 to 20, and one at 14 runs
+  // inside its band.
   const auto flow = [](int upstream) {
     return deadline_error(
       "      target: soft\n      deadline_ms: 50\n",
@@ -1468,7 +1472,9 @@ TEST(Deadline, TheOrderRulesCountTheLowestPriority)
         "}\n        - {node: /a, policy: fifo, priority: 20}\n");
   };
   EXPECT_NE(flow(15).find("runs above /a (14 to 20)"), std::string::npos) << flow(15);
-  EXPECT_EQ(flow(14), "<loaded>");
+  EXPECT_NE(flow(14).find("driver (14) runs inside the band of /a (14 to 20)"), std::string::npos)
+    << flow(14);
+  EXPECT_EQ(flow(13), "<loaded>");
 }
 
 // Every process that loads the file gives a stage the same capa_edf group: the stages that compare
@@ -1727,8 +1733,7 @@ TEST(Deadline, ARefusedRegistrationLeavesTheThreadOnItsOwnLevels)
     const auto [finding, levels] = bound_levels();
     const bool ok = finding.verdict == capa::Verdict::Warn &&
                     finding.detail.find("capa_edf group 0, top 19: ") == 0 &&
-                    levels == std::vector<int>{16, 20} &&
-                    capa::detail::deadline_order_fallbacks() == 0;
+                    levels == std::vector<int>{16, 20} && capa::deadline_order_fallbacks() == 0;
     if (!ok) {
       std::fprintf(stderr, "%s, levels %zu\n", finding.detail.c_str(), levels.size());
     }
@@ -1796,4 +1801,266 @@ TEST(Deadline, WithoutPermissionItIsRefusedAndCapadIsNotAsked)
     EXPECT_EQ(kind_of(capa::bind("/a")), capa::ErrorKind::Failed);
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(4));
   }).join();
+}
+
+namespace
+{
+auto can_fifo(const std::string & path) -> bool
+{
+  return must(capa::preflight(must(capa::Spec::load(path)).find("/a")->opts))
+           .find("policy-permission")
+           ->verdict == capa::Verdict::Ok;
+}
+
+// Runs `body` on a thread of a forked child, which exits with whether it returned true: what
+// `body` changes for the whole process (a limit, the capa_edf device) stays in the child.
+auto in_child(const std::function<bool()> & body) -> bool
+{
+  const pid_t pid = ::fork();
+  if (pid == 0) {
+    bool ok = false;
+    std::thread([&] { ok = body(); }).join();
+    std::_Exit(ok ? 0 : 1);
+  }
+  int status = 0;
+  return pid > 0 && ::waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0;
+}
+}  // namespace
+
+// x's fresh frames run at 46 and below, and capa_edf's jobs at 44 to 49: a stage at 47 on that cpu
+// would run ahead of them although it has no deadline.
+TEST(Deadline, NoOtherStageSitsInTheBandBelowADeadlineStage)
+{
+  const auto with = [](const std::string & y, const std::string & x_crit = "0") {
+    return load_error(
+      "capa:\n  chains:\n    x:\n      target: soft\n      criticality: " + x_crit +
+      "\n      deadline_ms: 100\n      stages: [{node: /x, policy: fifo, priority: 50, cpus: "
+      "[5]}]\n"
+      "    y:\n      target: soft\n      stages: [" +
+      y + "]\n");
+  };
+  const auto refused = [](const std::string & err, const char * why) {
+    EXPECT_NE(err.find(why), std::string::npos) << err;
+  };
+  refused(
+    with("{node: /y, policy: fifo, priority: 47, cpus: [5]}"),
+    "/y (47) runs inside the band of /x (44 to 50)");
+  refused(with("{node: /y, policy: fifo, priority: 44, cpus: [5]}"), "/y (44)");
+  refused(with("{name: irq, external: true, expect_priority: 49}"), "irq (49)");
+  refused(with("{name: rel, kind: release, policy: fifo, priority: 45}"), "rel (45)");
+  EXPECT_EQ(with("{node: /y, policy: fifo, priority: 43, cpus: [5]}"), "<loaded>");
+  EXPECT_EQ(with("{node: /y, policy: fifo, priority: 50, cpus: [5]}"), "<loaded>");
+  EXPECT_EQ(with("{node: /y, policy: fifo, priority: 47, cpus: [6]}"), "<loaded>");
+  EXPECT_EQ(with("{node: /y, policy: other, cpus: [5]}"), "<loaded>");
+}
+
+// Two deadline stages on a shared cpu have one priority, or bands that do not meet.
+TEST(Deadline, TwoDeadlineBandsOnASharedCpuDoNotMeet)
+{
+  const auto two = [](int x_crit, int y, int y_crit) {
+    return load_error(
+      "capa:\n  chains:\n    x:\n      target: soft\n      criticality: " + std::to_string(x_crit) +
+      "\n      deadline_ms: 100\n      stages: [{node: /x, policy: fifo, priority: 50, cpus: "
+      "[5]}]\n    y:\n      target: soft\n      criticality: " +
+      std::to_string(y_crit) +
+      "\n      deadline_ms: 100\n      stages: [{node: /y, policy: fifo, priority: " +
+      std::to_string(y) + ", cpus: [5]}]\n");
+  };
+  EXPECT_EQ(two(0, 50, 0), "<loaded>");
+  EXPECT_NE(two(0, 47, 0), "<loaded>");
+  EXPECT_NE(two(1, 47, 0), "<loaded>");
+  EXPECT_NE(two(0, 53, 1), "<loaded>");
+  EXPECT_EQ(two(0, 57, 1), "<loaded>");
+  EXPECT_EQ(two(1, 43, 0), "<loaded>");
+}
+
+// The kernel refuses to raise the thread back at the end of a scope: the thread stays where it is
+// until a later scope raises it, and the refusal is counted and reported.
+TEST(Deadline, ARefusedRaiseIsRetriedByTheNextScope)
+{
+  using namespace std::chrono_literals;
+  SpecFile f(deadline_spec(""));
+  SpecEnv env(f.path());
+  if (!can_fifo(f.path())) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  EXPECT_TRUE(in_child([] {
+    const auto spec = must(capa::Spec::load(std::getenv("CAPA_SPEC")));
+    const capa::Stage & a = *spec.find("/a");
+    const auto raise = [&] {
+      return capa::verify(a, capa::this_tid()).find("deadline-raise")->verdict;
+    };
+    must(capa::bind("/a"));
+    rlimit old{};
+    ::getrlimit(RLIMIT_RTPRIO, &old);
+    {
+      const capa::DeadlineScope scope(0ms);
+      rlimit lower = old;
+      lower.rlim_cur = 10;
+      ::setrlimit(RLIMIT_RTPRIO, &lower);
+    }
+    const int stuck = capa::current().priority;
+    const capa::Verdict stuck_verdict = raise();
+    const std::uint64_t refused = capa::refused_raises(a);
+    ::setrlimit(RLIMIT_RTPRIO, &old);
+    std::optional<std::chrono::nanoseconds> left;
+    int in_next = 0;
+    {
+      const capa::DeadlineScope next(38ms);
+      left = next.left();
+      in_next = capa::current().priority;
+    }
+    const int after = capa::current().priority;
+    const bool ok = stuck == 16 && stuck_verdict == capa::Verdict::Warn && refused == 1 &&
+                    left == 2ms && in_next == 20 && after == 20 && raise() == capa::Verdict::Ok;
+    if (!ok) {
+      std::fprintf(
+        stderr, "stuck %d (verdict %d, %zu refused), next %d (left %s), after %d\n", stuck,
+        static_cast<int>(stuck_verdict), static_cast<std::size_t>(refused), in_next,
+        left ? "set" : "none", after);
+    }
+    return ok;
+  }));
+}
+
+TEST(Deadline, AgesAndStampsAtTheEndsOfTheirRangesDoNotOverflow)
+{
+  SpecFile f(deadline_spec(""));
+  SpecEnv env(f.path());
+  if (!can_fifo(f.path())) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  using ns = std::chrono::nanoseconds;
+  std::vector<int> at;
+  std::optional<ns> left;
+  std::thread([&] {
+    must(capa::bind("/a"));
+    {
+      const capa::DeadlineScope scope(ns::min());
+      at.push_back(capa::current().priority);
+      left = scope.left();
+    }
+    {
+      const capa::DeadlineScope scope(ns::max());
+      at.push_back(capa::current().priority);
+    }
+    const auto stamped = [&](std::uint64_t stamp, std::int64_t now) {
+      const capa::detail::StampScope scope(stamp, now);
+      at.push_back(capa::current().priority);
+    };
+    stamped(std::uint64_t(1) << 63, 1);
+    stamped(UINT64_MAX, INT64_MAX);
+    stamped(1, INT64_MAX);
+    stamped(1, INT64_MIN);
+  }).join();
+  EXPECT_EQ(at, (std::vector<int>{16, 20, 16, 16, 20, 16}));
+  EXPECT_EQ(left, ns::max());
+}
+
+// The scope would end on the new stage's state: a capa_edf job it never began, or levels of
+// another priority.
+TEST(Deadline, BindingInsideAnOpenScopeIsRefused)
+{
+  using namespace std::chrono_literals;
+  SpecFile f(deadline_spec(""));
+  SpecEnv env(f.path());
+  if (!can_fifo(f.path())) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  std::vector<int> at;
+  std::thread([&] {
+    {
+      const capa::DeadlineScope unbound(0ms);
+      EXPECT_EQ(kind_of(capa::bind("/a")), capa::ErrorKind::InvalidArgument);
+    }
+    must(capa::bind("/a"));
+    {
+      const capa::DeadlineScope scope(0ms);
+      const auto r = capa::bind("/b");
+      EXPECT_EQ(kind_of(r), capa::ErrorKind::InvalidArgument);
+      if (!r) {
+        EXPECT_NE(r.error().what.find("inside an open DeadlineScope"), std::string::npos)
+          << r.error().what;
+      }
+      at.push_back(capa::current().priority);
+    }
+    at.push_back(capa::current().priority);
+    must(capa::bind("/b"));
+    const capa::DeadlineScope scope(75ms);
+    at.push_back(capa::current().priority);
+  }).join();
+  EXPECT_EQ(at, (std::vector<int>{16, 20, 18}));
+}
+
+TEST(Deadline, DeadlineLeftIsTheInnermostOpenScopesLeft)
+{
+  using namespace std::chrono_literals;
+  SpecFile f(deadline_spec(""));
+  SpecEnv env(f.path());
+  if (!can_fifo(f.path())) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  using left = std::optional<std::chrono::nanoseconds>;
+  std::vector<left> got;
+  std::thread([&] {
+    {
+      const capa::DeadlineScope unbound(0ms);
+      got.push_back(capa::deadline_left());
+    }
+    must(capa::bind("/a"));
+    got.push_back(capa::deadline_left());
+    {
+      const capa::DeadlineScope outer(10ms);
+      got.push_back(capa::deadline_left());
+      {
+        const capa::DeadlineScope inner(45ms);
+        got.push_back(capa::deadline_left());
+      }
+      got.push_back(capa::deadline_left());
+    }
+    got.push_back(capa::deadline_left());
+  }).join();
+  EXPECT_EQ(got, (std::vector<left>{std::nullopt, std::nullopt, 30ms, -5ms, 30ms, std::nullopt}));
+}
+
+// A header nobody filled reads 0, which is no stamp rather than the oldest one.
+TEST(Deadline, AStampOfZeroIsNoStamp)
+{
+  using capa::detail::oldest_stamp;
+  using stamp = std::optional<std::uint64_t>;
+  EXPECT_EQ(oldest_stamp(std::nullopt, 0), std::nullopt);
+  EXPECT_EQ(oldest_stamp(std::nullopt, std::nullopt), std::nullopt);
+  EXPECT_EQ(oldest_stamp(std::nullopt, 5), stamp(5));
+  EXPECT_EQ(oldest_stamp(5, 0), stamp(5));
+  EXPECT_EQ(oldest_stamp(5, std::nullopt), stamp(5));
+  EXPECT_EQ(oldest_stamp(5, 3), stamp(3));
+  EXPECT_EQ(oldest_stamp(3, 5), stamp(3));
+}
+
+// The deadline is 40 ms. A stamp more than 10 deadlines old is likely of another clock: the first
+// is reported once for the stage. It is late like any other past its deadline.
+TEST(Deadline, AStampFarPastTheDeadlineIsReportedOnce)
+{
+  // A stage of its own: the report is once per stage in the process.
+  SpecFile f(
+    "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 40\n"
+    "      stages: [{node: /far, policy: fifo, priority: 20}]\n");
+  SpecEnv env(f.path());
+  const capa::Stage a = *must(capa::Spec::load(f.path())).find("/far");
+  if (must(capa::preflight(a.opts)).find("policy-permission")->verdict != capa::Verdict::Ok) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  const std::uint64_t late = capa::detail::late(a);
+  std::vector<bool> far;
+  std::thread([&] {
+    must(capa::bind("/far"));
+    constexpr std::int64_t now = 10'000'000'000;
+    for (std::int64_t age_ms : {39, 50, 401, 900}) {
+      const capa::detail::StampScope scope(std::uint64_t(now - age_ms * 1'000'000), now);
+      far.push_back(scope.first_far());
+    }
+  }).join();
+  EXPECT_EQ(far, (std::vector<bool>{false, false, true, false}));
+  EXPECT_EQ(capa::detail::late(a) - late, 3U);
 }

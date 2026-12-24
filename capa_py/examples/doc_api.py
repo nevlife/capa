@@ -21,5 +21,6 @@ def doc_python(node, ex, group, run_inference, age):
 
     with capa.DeadlineScope(age) as scope:  # a datetime.timedelta
         late = scope.left() is not None and scope.left() < timedelta(0)
+    left = capa.deadline_left()  # in a callback the flux hook runs
     # [doc:/python]
-    return t, state, late
+    return t, state, late, left

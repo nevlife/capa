@@ -2,16 +2,20 @@
 
 `ex` is a flux.PartitionedExecutor. A flux Python group does not know its node, so whether
 `group` belongs to `node` is not checked. A stage with a deadline also gets the group's callback
-hook: each flux callback runs in a DeadlineScope by its frames' oldest header stamp."""
+hook: each flux callback runs in a DeadlineScope by the oldest header stamp of the frames it
+consumes."""
 
 import datetime
 
+from ._capa import FAR_DEADLINES as _FAR_DEADLINES
 from ._capa import GroupContent, Options, Spec, Stage, Strictness
 from ._capa import StampScope as _StampScope
 from ._capa import apply_checked as _apply_checked
+from ._capa import late as _late
+from ._capa import oldest_stamp as _oldest_stamp
 from ._capa import unstamped as _unstamped
 
-__all__ = ["apply_checked", "bind", "bind_declared", "content", "declared", "unstamped"]
+__all__ = ["apply_checked", "bind", "bind_declared", "content", "declared", "late", "unstamped"]
 
 
 def _unit(node, group):
@@ -24,13 +28,23 @@ def _deadline_hook(node, stage):
     logger = node.get_logger()
     name = stage.name or stage.node + (f"/{stage.group}" if stage.group else "")
 
-    def hook(frames, run):
-        stamps = [s for f in frames if f is not None and (s := f.stamp_ns()) is not None]
-        with _StampScope(min(stamps, default=None), clock.now().nanoseconds) as scope:
+    def hook(frames, latest, run):
+        oldest = None
+        for f in frames[: len(frames) - latest]:
+            if f is not None:
+                oldest = _oldest_stamp(oldest, f.stamp_ns())
+        with _StampScope(oldest, clock.now().nanoseconds) as scope:
             if scope.first_unstamped:
                 logger.warning(
                     f"capa: stage {name}: a flux callback's frames carry no header stamp, so it "
                     "runs at the stage's own priority; capa.flux.unstamped() counts such callbacks"
+                )
+            if scope.first_far:
+                logger.warning(
+                    f"capa: stage {name}: a frame's header stamp is more than {_FAR_DEADLINES} "
+                    "deadlines old, so it is likely of another clock than this node's (another "
+                    "host, or a container clock that is not the components'); such a frame runs "
+                    "late, at the stage's own priority, and capa.flux.late() counts late callbacks"
                 )
             run()
 
@@ -38,9 +52,15 @@ def _deadline_hook(node, stage):
 
 
 def unstamped(stage):
-    """The flux callbacks of the stage's group that ran at its own priority because no frame had
-    a header stamp, from any thread."""
+    """The flux callbacks of the stage's group that ran at its own priority because no frame they
+    consume had a header stamp, from any thread."""
     return _unstamped(stage)
+
+
+def late(stage):
+    """The flux callbacks of the stage's group that began past their deadline, from any thread.
+    They run at the stage's own priority; capa.deadline_left() lets one skip its frame."""
+    return _late(stage)
 
 
 def bind(ex, node, group, label=""):
@@ -72,10 +92,25 @@ def apply_checked(ex, node, group, what, strict=Strictness.Soft, control_priorit
             raise TypeError(
                 "capa: capa.flux needs an executor with on_callback(group, hook): update flux"
             )
-        ex.on_thread_start(_unit(node, group), lambda: _apply_checked(what))
+        # flux keeps a hook once given, so the start hook applies the stage only once both are
+        # in: a refused callback hook leaves the thread as it was.
+        both = []
+
+        def start():
+            if both:
+                _apply_checked(what)
+
+        ex.on_thread_start(_unit(node, group), start)
         # The node unit runs rclpy callbacks only, which have no frame.
         if group is not None and what.deadline > datetime.timedelta(0):
-            ex.on_callback(group, _deadline_hook(node, what))
+            try:
+                ex.on_callback(group, _deadline_hook(node, what))
+            except Exception as e:
+                raise type(e)(
+                    f"{e}; capa did not bind the group, and its thread-start hook stays without "
+                    "effect"
+                ) from e
+        both.append(True)
         return
     if not isinstance(what, Options):
         raise TypeError("capa: apply_checked takes Options or a Stage")

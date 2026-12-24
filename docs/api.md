@@ -117,6 +117,7 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 | 중요도 | 공유 CPU에서 더 중요한 체인의 RT stage는 덜 중요한 체인의 RT stage보다 모두 엄격히 높다 |
 | hard 코어 | hard 체인이 적용된 곳에서 RT worker 둘을 한 CPU에 고정하지 않는다 |
 | 마감 | `deadline_ms`가 있는 체인의 stage들은 공유 CPU에서 우선순위가 같다. `policy: fifo`, `priority` 7 이상, `children: reset`이어야 한다 |
+| 마감 대역 | 마감이 있는 stage와 CPU를 공유 가능한 다른 RT stage는 그 stage의 `priority` - 6부터 `priority` - 1까지에 두지 않는다. 같은 묶음의 마감 stage는 예외다 |
 | 선언 하나 | 두 체인에 나오는 stage는 두 곳에서 같게 선언한다 |
 | 이름 하나 | 두 stage가 같은 이름을 가지지 않는다 |
 | 그룹 하나 | 한 노드의 두 stage가 같은 것을 `holds`하지 않는다 |
@@ -127,6 +128,7 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 - 중요도: 여러 체인에 속한 stage는 그중 가장 높은 중요도를 가진다.
 - hard 코어: SCHED_FIFO에는 타임슬라이스가 없어서 한 스레드가 block할 때까지 코어를 양보하지 않는다. release stage는 세지 않는다.
 - 마감: `deadline_ms`가 있는 체인의 stage는 `priority`부터 6 아래까지를 차지한다. 스레드가 직접 우선순위를 바꾸는 경우와 커널 모듈 `capa_edf`가 바꾸는 경우가 같은 범위를 사용한다(3절 "마감이 가까운 프레임 먼저"). 흐름, release, 중요도 규칙은 이 범위 전체로 검사하고, 오류 메시지는 `/a (14 to 20)`처럼 범위를 보여 준다. 같은 체인에 fifo worker가 하나도 없으면 거절한다.
+- 마감 대역: 그 6단계에서 마감 stage의 프레임이 실행된다. 모듈이 없으면 다섯 단계이고, 모듈이 있으면 job과 모듈이 job을 옮길 때 지나는 한 단계다. 다른 stage가 그곳에 있으면 마감이 없는데도 그 프레임들 사이에서 실행된다. `priority`와 같은 값은 허용한다. 우선순위가 다른 마감 stage 둘의 범위는 공유 CPU에서 겹치지 않는다. 중요도가 같으면 "마감" 규칙이, 다르면 "중요도" 규칙이 이미 겹치지 않게 하고, 이 규칙은 그 밖의 경우를 거절한다. 파일 밖의 스레드는 검사하지 않는다.
 - 선언 하나: strictness는 그중 가장 엄격한 것을 따르고, 마감은 가장 짧은 것을 따른다.
 - 이름 하나: 노드 `/foo/bar`의 기본 그룹과 노드 `/foo`의 그룹 `bar`는 둘 다 `/foo/bar`다. 메시지, 기록, 데몬은 stage를 이 이름으로 부른다.
 - 그룹 하나: 그렇게 하면 두 stage가 한 그룹을 가리키게 된다.
@@ -207,24 +209,42 @@ capa:
       target: soft
       deadline_ms: 100
       stages:
-        - {node: /detector, policy: fifo, priority: 50, cpus: [4]}
-        - {node: /tracker, policy: fifo, priority: 50, cpus: [4]}
+        - {node: /detector, policy: fifo, priority: 60, cpus: [4]}
+        - {node: /tracker, policy: fifo, priority: 60, cpus: [4]}
     parking:
       target: soft
       deadline_ms: 200
       stages:
-        - {node: /surround_view, policy: fifo, priority: 50, cpus: [4]}
+        - {node: /surround_view, policy: fifo, priority: 60, cpus: [4]}
 ```
 
-flux 콜백에는 노드 코드가 필요 없다. `capa::flux::bind`, `bind_declared`, stage를 받는 `apply_checked`, `capa_component_container`는 마감이 있는 stage의 그룹에 flux executor의 콜백 훅(`on_callback`)을 등록한다. 훅은 flux 구독, `Join`, flux message_filters 입력의 콜백마다 그 콜백이 받는 프레임의 header stamp 중 가장 오래된 것으로 `age`(시계의 지금 - stamp)를 구하고, 그 `age`로 `DeadlineScope`를 연 채 콜백을 실행한다.
+60은 PREEMPT_RT의 인터럽트 스레드가 실행되는 SCHED_FIFO 50이 마감 범위(54부터 60까지) 밖에 있도록 고른 값이다.
+
+flux 콜백에는 노드 코드가 필요 없다. `capa::flux::bind`, `bind_declared`, stage를 받는 `apply_checked`, `capa_component_container`는 마감이 있는 stage의 그룹에 flux executor의 콜백 훅(`on_callback`)을 등록한다. 훅은 flux 구독, `Join`, flux message_filters 입력의 콜백마다 그 콜백이 소비하는 프레임의 header stamp 중 가장 오래된 것으로 `age`(시계의 지금 - stamp)를 구하고, 그 `age`로 `DeadlineScope`를 연 채 콜백을 실행한다.
 
 - stamp가 지금보다 뒤면 `age`는 0이다.
-- stamp가 있는 프레임이 하나도 없는 콜백(header가 없는 타입, 음수 stamp)은 scope 없이 stage의 `priority`로 실행된다. 이런 콜백은 `capa::flux::unstamped(stage)`(Python `capa.flux.unstamped(stage)`)가 stage마다 세고, 그룹마다 처음 한 번 노드의 로거로 warn 로그 한 줄을 남긴다.
+- `Join`의 `latest` 입력은 소비하는 프레임이 아니므로 `age`를 정하지 않는다. 새 프레임이 올 때까지 같은 프레임을 매 실행에 넘기기 때문이다. flux는 그 수를 훅의 `latest` 인자로 알린다.
+- stamp가 있는 프레임이 하나도 없는 콜백은 scope 없이 stage의 `priority`로 실행된다. header가 없는 타입, 음수 stamp, 0인 stamp(채우지 않은 header), 장치(GPU) 메모리의 프레임, stamp가 `latest` 입력에만 있는 `Join`이 여기에 든다. 그래서 장치 메모리 프레임만 받는 stage는 모든 flux 콜백이 `priority`로 실행된다. 이런 콜백은 `capa::flux::unstamped(stage)`(Python `capa.flux.unstamped(stage)`)가 stage마다 세고, stage마다 프로세스에서 처음 한 번 노드의 로거로 warn 로그 한 줄을 남긴다.
+- 마감이 지난 채 시작한 콜백은 `capa::flux::late(stage)`(Python `capa.flux.late(stage)`)가 stage마다 센다. 이런 콜백은 `priority`로 실행된다. capa는 프레임을 버리지 않는다. 늦은 프레임을 건너뛰려면 콜백이 `capa::deadline_left()`(Python `capa.deadline_left()`)를 읽는다. 이 스레드에서 가장 안쪽에 열린 scope의 `left()`이고, 열린 scope가 없으면 비어 있다.
+- `age`가 마감의 10배를 넘는 stamp는 노드의 시계와 다른 시계의 것일 가능성이 크다. 다른 호스트가 찍은 stamp나, 컴포넌트와 다른 컨테이너 시계가 그 예다. stage마다 프로세스에서 처음 한 번 warn 로그 한 줄을 남긴다.
 - 시계는 `bind`와 `apply_checked`에서 `node`의 시계다. 그래서 `use_sim_time`에서도 맞다. `bind_declared(ex, node, clock)`는 `clock`을 쓰고, 생략하면 시스템 시계다. 컨테이너는 컨테이너 노드의 시계를 쓴다. 컴포넌트의 시계는 노드 base에서 얻을 수 없기 때문이다. `use_sim_time`은 컴포넌트와 컨테이너에 함께 준다.
 - flux message_filters 입력의 콜백은 그 입력이 전달하는 프레임 하나의 stamp로 연다. synchronizer의 콜백은 세트를 완성한 프레임의 scope 안에서 실행된다.
 - 콜백 안에서 `DeadlineScope`를 또 열어도 된다. 안쪽 scope가 끝나면 바깥 scope의 마감으로 돌아온다.
 - Python의 노드 단위(`group=None`)와 `capa.flux.bind_declared`에는 훅을 등록하지 않는다. 노드 스레드는 rclpy 콜백만 실행하기 때문이다.
 - `on_callback`이 없는 flux의 executor를 넘기면 C++는 컴파일되지 않고(`static_assert`), Python은 `TypeError`다.
+- 그룹에 이미 콜백 훅이 있어 capa의 훅이 거절되면, 그 그룹의 스레드에 stage를 적용하지 않고 거절을 반환한다. 훅 없이 stage의 `priority`로만 실행되는 스레드를 남기지 않기 위해서다. flux는 등록한 훅을 지우지 못하므로 capa의 thread-start 훅은 효과 없이 남고, 같은 executor에서 그 그룹을 다시 적용하면 거절된다.
+
+훅이 실행하는 콜백은 `deadline_left()`로 늦은 프레임을 건너뛴다.
+
+```cpp doc:deadline_left
+auto on_frame = [&](const flux::Frame & frame) {
+  const std::optional<std::chrono::nanoseconds> left = capa::deadline_left();
+  if (left && *left < std::chrono::nanoseconds(0)) {
+    return;  // 훅이 연 scope가 마감이 지난 채 시작했다
+  }
+  process(frame);
+};
+```
 
 ROS 콜백에는 프레임이 없으므로 콜백 안에서 직접 연다.
 
@@ -245,8 +265,10 @@ void on_image(const sensor_msgs::msg::Image & image)
 
 - `DeadlineScope(age)`의 `age`는 체인의 첫 노드가 프레임에 stamp를 찍은 뒤 지난 시간이다. 중간 노드는 받은 stamp를 바꾸지 않고 넘겨야 한다. 새로 찍으면 앞 단계가 쓴 시간이 빠진다.
 - 모듈이 없으면 스레드는 기다리는 동안 `priority`로 있다가 scope 안에서 `priority`부터 4 아래까지의 다섯 단계 중 하나로 실행되고, scope가 끝나면 `priority`로 돌아온다. 마감이 지난 프레임은 `priority`로 실행된다.
-- 한 단계의 폭(`Stage::deadline_step`)은 CPU를 공유하는 체인의 마감 중 가장 긴 것의 1/10이다. 위 예에서는 20 ms이고, 남은 시간이 80 ms 이상이면 46, 20 ms 미만이면 50이다. 직접 정하지 않는다.
-- `left()`는 scope를 열 때 마감까지 남은 시간이고, 지났으면 음수다.
+- 한 단계의 폭(`Stage::deadline_step`)은 CPU를 공유하는 체인의 마감 중 가장 긴 것의 1/10이다. 위 예에서는 20 ms이고, 남은 시간이 80 ms 이상이면 56, 20 ms 미만이면 60이다. 직접 정하지 않는다.
+- `left()`는 scope를 열 때 마감까지 남은 시간이고, 지났으면 음수다. `age`가 범위 끝에 가까워도 넘치지 않고 끝 값에 머문다.
+- scope가 열린 동안 그 스레드의 `apply_checked(stage)`와 `bind`는 `ErrorKind::InvalidArgument`로 거절한다. scope가 끝날 때 새 stage의 상태로 돌아가게 되기 때문이다. 바깥 scope도, stage가 없어 아무것도 하지 않는 scope도 같다.
+- scope가 끝날 때 커널이 스레드를 다시 올리기를 거절하면(scope 안에서 `RLIMIT_RTPRIO`가 낮아진 경우 등) 스레드는 그 자리에 남고, 다음 scope의 시작이나 끝에서 다시 시도한다. 거절은 `capa::refused_raises(stage)`(Python `capa.refused_raises(stage)`)가 프로세스에서 세고, 처음 한 번 stderr에 한 줄을 쓴다. 다시 올라갈 때까지 `verify`의 `deadline-raise`가 Warn이다.
 - stage가 적용되어 scope가 동작하는지는 `left()`가 값을 갖는지로 확인한다.
 - 스레드에 `deadline_ms`가 있는 stage가 적용되지 않았으면 scope는 아무것도 하지 않고 `left()`가 비어 있다. `CAPA_SPEC`이 없을 때도 같으므로 노드 코드를 나누지 않아도 된다.
 - ROS 콜백은 stage를 적용한 스레드에서, 콜백마다 맨 앞에 scope를 연다. scope를 열지 않는 ROS 콜백은 늘 `priority`로 실행되어 다른 체인보다 앞선다.
@@ -273,8 +295,8 @@ void on_image(const sensor_msgs::msg::Image & image)
 - 등록한 스레드가 종료되거나 다른 stage를 적용하면 등록을 해제하고, 모듈은 스레드를 등록 전의 값으로 복원한다.
 - 모듈에 등록한 스레드는 우선순위를 직접 바꾸지 않으므로, job 사이를 오갈 때는 RT 권한이 필요 없다. stage를 적용하는 데는 모듈이 없을 때와 같이 `RLIMIT_RTPRIO`가 필요하다.
 - 프로세스는 `/dev/capa_edf`를 처음 등록 시 한 번 `O_CLOEXEC`로 열고 닫지 않는다. fork한 자식은 부모의 등록을 사용하지 않고, 자기 stage를 적용할 때 장치를 따로 연다.
-- 등록한 뒤 모듈 호출이 실패하면 그 스레드는 그 뒤로 다섯 단계로 동작한다.
-- 장치를 열 수 있는 사용자는 `/dev/capa_edf`의 권한으로 정한다. 모듈을 사용하는 동안 `priority`부터 6 아래까지를 다른 스레드가 사용하지 않아야 한다.
+- 등록한 뒤 모듈 호출이 실패하면 그 스레드는 그 뒤로 다섯 단계로 동작한다. 등록한 스레드에 다른 stage를 적용하다 거절되어도 같다. 스레드는 모듈에서 빠지고 원래 stage에 남는다. 이런 스레드는 `capa::deadline_order_fallbacks()`(Python `capa.deadline_order_fallbacks()`)가 프로세스에서 세고, 처음 한 번 stderr에 한 줄을 쓴다.
+- 장치를 열 수 있는 사용자는 `/dev/capa_edf`의 권한으로 정한다. 모듈을 사용하는 동안 `priority`부터 6 아래까지를 다른 스레드가 사용하지 않아야 한다. 파일의 stage는 파일을 읽을 때 검사한다(2절 "마감 대역").
 - `CAPA_EDF_DEVICE`는 장치 경로를 바꾼다. 시험용이다.
 
 어느 쪽으로 동작하는지는 `apply_checked(stage)`와 `bind`가 반환하는 report의 `deadline-order` finding으로 확인한다. 모듈이 있으면 `/proc/capa_edf`에 묶음마다 등록한 스레드 수가 보인다.
@@ -390,6 +412,7 @@ capa::Report spent = capa::verify(stage, tid, std::chrono::seconds(1));  // 카�
 | `observed-priority` | 선언한 priority(또는 `expect_priority`)와 스레드의 priority |
 | `observed-children` | 선언한 `children`과 스레드의 `SCHED_RESET_ON_FORK` |
 | `observed-cpus` | 스레드의 CPU가 선언한 CPU 안에 있으면 Ok |
+| `deadline-raise` | 마감이 있는 stage: 커널이 다시 올리기를 거절해 scope가 둔 곳보다 낮게 실행되면 Warn. 다른 프로세스의 스레드는 Unknown이다 |
 
 `observed-thread`가 Fail인 것은 사라진 스레드를 쉬는 스레드로 잘못 읽지 않기 위해서다. 파일이 선언하지 않은 항목은 `Unknown`이다. `verify`는 같은 호출에서 `/proc`을 읽어 finding 셋을 더 낸다.
 
@@ -565,6 +588,7 @@ state = capa.current()          # state.policy는 os.SCHED_FIFO와 비교한다
 
 with capa.DeadlineScope(age) as scope:  # datetime.timedelta
     late = scope.left() is not None and scope.left() < timedelta(0)
+left = capa.deadline_left()  # flux 훅이 실행하는 콜백 안에서
 ```
 
 1절부터 5절까지의 이름은 전부 `capa`나 `capa.flux`에 같은 인자로 있다. `Options(policy=, priority=, cpus=, children=)`는 키워드 인자도 받는다. C++ `ErrorKind`와 Python 예외의 대응은 다음과 같다.
@@ -583,7 +607,7 @@ Python은 RT 대상이 아니다. 어떤 우선순위를 적용해도 GIL과 GC 
 | --- | --- |
 | 실패를 C++에서는 `capa::Result`로, Python에서는 예외로 알린다 | 예외는 Python이 실패를 알리는 표준 방식이다 |
 | `spawn`이 C++에서는 `std::thread`, Python에서는 시작된 `threading.Thread`를 반환한다 | Python 함수는 Python이 시작한 스레드에서 실행되어야 한다 |
-| `DeadlineScope`가 C++에서는 변수의 수명, Python에서는 `with` 블록이다 | Python은 객체가 언제 사라지는지 정하지 않는다 |
+| `DeadlineScope`가 C++에서는 변수의 수명, Python에서는 `with` 블록이다. Python 객체는 들어간 스레드의 상태이고, 다른 스레드의 `__exit__`는 `RuntimeError`, 다른 스레드에서 GC가 지우면 어느 스레드도 바꾸지 않는다 | Python은 객체가 언제, 어느 스레드에서 사라지는지 정하지 않는다 |
 | `capa.flux`는 `group`이 `node`의 것인지 확인하지 않는다 | flux Python 그룹은 자기 노드를 모르며, stage의 노드는 `node`와 대조한다 |
 | `capa.flux`에서 `group=None`은 노드 단위(`add_node`에 준 노드) | rclpy는 단위를 그룹과 노드로 나누고, C++에는 그룹만 있다 |
 | `capa.flux.apply_checked`는 함수 하나가 `Options`와 `Stage`를 모두 받는다 | Python에는 overload가 없다 |

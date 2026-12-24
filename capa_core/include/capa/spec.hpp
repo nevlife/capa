@@ -150,6 +150,7 @@ auto bind_declared(const std::string & target, const std::string & group = "")
 // priority by the time left to its chain's deadline_ms, and at its stage's own after. `age` is how
 // long ago the chain's source stamped the frame. On a thread that holds no stage with a deadline it
 // does nothing. On the bound thread only; a scope inside another ends at the outer one's priority.
+// While one is open, apply_checked(stage) and bind() on this thread are refused.
 class DeadlineScope
 {
 public:
@@ -160,25 +161,45 @@ public:
   DeadlineScope(DeadlineScope &&) = delete;
   auto operator=(DeadlineScope &&) -> DeadlineScope & = delete;
 
-  // What was left of the deadline at the start, negative once past. None when the thread has none,
-  // or the kernel refused a change: the thread then stays as it is and later scopes do nothing.
+  // What was left of the deadline at the start, negative once past. None when the thread has none.
   [[nodiscard]] auto left() const noexcept -> std::optional<std::chrono::nanoseconds>
   {
     return left_;
   }
 
 private:
-  int outer_ = 0;
+  int outer_ = 0;                // the level the outer scope wants, 0 outside one
   std::int64_t outer_job_ = -1;  // with capa_edf: the deadline the outer scope began, -1 none
+  std::optional<std::chrono::nanoseconds> outer_left_;
   std::optional<std::chrono::nanoseconds> left_;
 };
 
+// left() of the innermost DeadlineScope open on this thread; none outside one. For code a hook
+// runs, which has no scope of its own to ask: a callback may skip a frame already past.
+auto deadline_left() noexcept -> std::optional<std::chrono::nanoseconds>;
+
+// How often the kernel refused to raise a thread of `stage` back after a frame, in this process.
+// The thread stays where it was until a later scope begin or end raises it; verify() reports it
+// meanwhile. The first refusal is written to stderr.
+auto refused_raises(const Stage & stage) -> std::uint64_t;
+
+// Threads of this process that left capa_edf for their own five levels: a capa_edf call refused
+// after REGISTER, or a refused apply_checked() of another stage after the thread had registered.
+// The first is written to stderr.
+auto deadline_order_fallbacks() -> std::uint64_t;
+
 namespace detail
 {
+// The older of two header stamps, folded over a callback's frames from none. 0 is no stamp: a
+// header nobody filled.
+auto oldest_stamp(std::optional<std::uint64_t> oldest, std::optional<std::uint64_t> stamp) noexcept
+  -> std::optional<std::uint64_t>;
+
 // The DeadlineScope capa::flux opens around each flux callback of a stage with a deadline.
-// `stamp_ns` is the oldest header stamp among the callback's frames, on the clock that read
+// `stamp_ns` is oldest_stamp() over the frames the callback consumes, on the clock that read
 // `now_ns`; one ahead of now is age 0. Without a stamp it opens none, so the callback runs at the
-// stage's own priority, and counts the callback for the thread's stage (unstamped()).
+// stage's own priority, and counts the callback for the thread's stage (unstamped()). One that
+// begins past its deadline is counted by late().
 class StampScope
 {
 public:
@@ -190,18 +211,24 @@ public:
   ~StampScope() = default;
 
   // The stage's first callback without a stamp: the caller logs it, once.
-  [[nodiscard]] auto first_unstamped() const noexcept -> bool { return first_; }
+  [[nodiscard]] auto first_unstamped() const noexcept -> bool { return first_unstamped_; }
+  // The stage's first stamp more than kFarDeadlines deadlines old, likely of another clock: the
+  // caller logs it, once.
+  [[nodiscard]] auto first_far() const noexcept -> bool { return first_far_; }
 
 private:
   std::optional<DeadlineScope> scope_;
-  bool first_ = false;
+  bool first_unstamped_ = false;
+  bool first_far_ = false;
 };
+
+constexpr int kFarDeadlines = 10;
 
 // The callbacks a StampScope ran at the stage's own priority for want of a stamp, from any thread.
 auto unstamped(const Stage & stage) -> std::uint64_t;
 
-// Threads of this process that a capa_edf call refused after REGISTER, now on their own levels.
-auto deadline_order_fallbacks() -> std::uint64_t;
+// The callbacks a StampScope began past their deadline, from any thread.
+auto late(const Stage & stage) -> std::uint64_t;
 }  // namespace detail
 
 template <class F>

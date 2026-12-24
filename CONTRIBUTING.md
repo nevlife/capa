@@ -86,6 +86,16 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | X-036 | Join의 콜백은 입력 중 가장 오래된 stamp로 실행된다 | `DeadlineHook.AJoinRunsByItsOldestStamp` | `test_a_join_runs_by_its_oldest_stamp` |
 | X-037 | 우선순위가 같고 CPU를 공유하는 마감 stage끼리 이어진 것은 같은 deadline_group을 받고, 번호는 파일만으로 정해진다 | `Deadline.StagesThatCompareDeadlinesShareAGroupNumber` | `test_stages_that_compare_deadlines_share_a_group_number` |
 | X-038 | /dev/capa_edf가 없으면 마감 stage의 bind는 deadline-order Info를 내고, 스레드가 다섯 단계를 직접 설정한다 | `Deadline.WithoutTheModuleTheThreadSetsItsOwnLevels` | `test_without_the_module_the_thread_sets_its_own_levels` |
+| X-039 | 마감 stage와 CPU를 공유 가능한 다른 RT stage가 그 stage의 `priority` 아래 6단계에 있으면 파일을 읽을 때 거절한다 | `Deadline.NoOtherStageSitsInTheBandBelowADeadlineStage` | `test_no_other_stage_sits_in_the_band_below_a_deadline_stage` |
+| X-040 | Join의 latest 입력은 flux 콜백의 age를 정하지 않고, 소비한 입력의 stamp가 0이면 stamp가 없는 콜백이다 | `DeadlineHook.AJoinsLatestInputDoesNotSetTheAge` | `test_a_joins_latest_input_does_not_set_the_age` |
+| X-041 | 0인 stamp는 가장 오래된 stamp가 아니라 stamp가 없는 것이다 | `Deadline.AStampOfZeroIsNoStamp` | `test_a_stamp_of_zero_is_no_stamp` |
+| X-042 | 마감이 지난 채 시작한 flux 콜백은 stage의 우선순위로 실행되고 late가 세며, 콜백은 deadline_left로 그것을 본다 | `DeadlineHook.ACallbackPastItsDeadlineIsCountedAndSeesItsTimeLeft` | `test_a_callback_past_its_deadline_is_counted_and_sees_its_time_left` |
+| X-043 | deadline_left는 이 스레드에서 가장 안쪽에 열린 DeadlineScope의 left이고, 열린 scope가 없으면 비어 있다 | `Deadline.DeadlineLeftIsTheInnermostOpenScopesLeft` | `test_deadline_left_is_the_innermost_open_scopes_left` |
+| X-044 | 커널이 다시 올리기를 거절하면 스레드는 그 자리에 남고 다음 scope가 다시 시도한다. refused_raises가 세고, 그동안 verify의 deadline-raise가 Warn이다 | `Deadline.ARefusedRaiseIsRetriedByTheNextScope` | `test_a_refused_raise_is_retried_by_the_next_scope` |
+| X-045 | age와 stamp는 범위 끝에서 넘치지 않는다 | `Deadline.AgesAndStampsAtTheEndsOfTheirRangesDoNotOverflow` | `test_ages_at_the_ends_of_their_range_do_not_overflow` |
+| X-046 | 열린 DeadlineScope 안에서 bind와 apply_checked(stage)는 InvalidArgument로 거절한다 | `Deadline.BindingInsideAnOpenScopeIsRefused` | `test_binding_inside_an_open_scope_is_refused` |
+| X-047 | 마감 stage의 flux 콜백 훅이 거절되면 그 그룹의 스레드에 stage를 적용하지 않는다 | `DeadlineHook.ARefusedCallbackHookLeavesTheGroupUnbound` | `test_a_refused_callback_hook_leaves_the_group_unbound` |
+| X-048 | 등록을 거절한 장치에서 마감 stage는 deadline-order Warn을 내고 다섯 단계로 동작하며, deadline_order_fallbacks에 세지 않는다 | `Deadline.ARefusedRegistrationLeavesTheThreadOnItsOwnLevels` | `test_a_refused_registration_leaves_the_thread_on_its_own_levels` |
 
 ### 2. 의도한 차이
 
@@ -99,3 +109,4 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | S-004 | capa.flux.apply_checked는 Options와 Stage를 함수 하나가 받는다 | - | `test_a_stage_reaches_the_group_child` |
 | S-005 | Python의 flux bind_declared는 노드 단위 하나에 적용하고, 그 스레드에 stage가 둘이면 거절한다 | - | `test_bind_declared_refuses_two_stages_on_the_node_thread` |
 | S-006 | `on_callback`이 없는 executor를 C++는 컴파일하지 않고 Python은 `TypeError`로 거절한다 | - | `test_bind_needs_an_executor_with_on_callback` |
+| S-007 | Python DeadlineScope는 들어간 스레드의 상태다. 다른 스레드의 `__exit__`는 `RuntimeError`이고, 다른 스레드에서 사라지면 어느 스레드도 바꾸지 않는다 | - | `test_a_scope_ended_on_another_thread_leaves_both_threads_alone` |

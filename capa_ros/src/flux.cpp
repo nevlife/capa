@@ -123,14 +123,12 @@ auto deadline_hook(rclcpp::Clock::SharedPtr clock, rclcpp::Logger logger, const 
 {
   return
     [clock = std::move(clock), logger = std::move(logger), name = capa::detail::stage_name(stage)](
-      const ::flux::Frame * frames, std::size_t count, const std::function<void()> & run) {
+      const ::flux::Frame * frames, std::size_t count, std::size_t latest,
+      const std::function<void()> & run) {
       std::optional<std::uint64_t> oldest;
-      for (std::size_t i = 0; i < count; ++i) {
+      for (std::size_t i = 0; i + latest < count; ++i) {
         // NOLINTNEXTLINE(*-pointer-arithmetic): flux hands `count` frames
-        const std::optional<std::uint64_t> stamp = frames[i].stamp_ns();
-        if (stamp && (!oldest || *stamp < *oldest)) {
-          oldest = stamp;
-        }
+        oldest = capa::detail::oldest_stamp(oldest, frames[i].stamp_ns());
       }
       const capa::detail::StampScope scope(oldest, clock->now().nanoseconds());
       if (scope.first_unstamped()) {
@@ -139,6 +137,15 @@ auto deadline_hook(rclcpp::Clock::SharedPtr clock, rclcpp::Logger logger, const 
           "capa: stage %s: a flux callback's frames carry no header stamp, so it runs at the "
           "stage's own priority; capa::flux::unstamped() counts such callbacks",
           name.c_str());
+      }
+      if (scope.first_far()) {
+        RCLCPP_WARN(
+          logger,
+          "capa: stage %s: a frame's header stamp is more than %d deadlines old, so it is likely "
+          "of another clock than this node's (another host, or a container clock that is not the "
+          "components'); such a frame runs late, at the stage's own priority, and "
+          "capa::flux::late() counts late callbacks",
+          name.c_str(), capa::detail::kFarDeadlines);
       }
       run();
     };
@@ -167,6 +174,11 @@ auto declared_groups(const Spec & spec, rclcpp::node_interfaces::NodeBaseInterfa
 auto unstamped(const Stage & stage) -> std::uint64_t
 {
   return capa::detail::unstamped(stage);
+}
+
+auto late(const Stage & stage) -> std::uint64_t
+{
+  return capa::detail::late(stage);
 }
 
 auto content(

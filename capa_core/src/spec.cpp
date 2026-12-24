@@ -18,6 +18,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -529,6 +530,36 @@ auto check_criticality(const std::vector<Stage> & stages, const std::vector<int>
   return {};
 }
 
+// A deadline stage runs its frames in the priorities below its own: its five levels, or capa_edf's
+// jobs and the one below them that capa_edf moves jobs through. Another stage there on a shared cpu
+// would run among those frames as if it had a deadline. Two deadline stages of different
+// priorities on a shared cpu are kept apart by the order rules already, and refused here if not.
+auto check_deadline_bands(const std::vector<Stage> & stages) -> Result<void>
+{
+  for (const Stage & s : stages) {
+    if (!by_deadline(s)) {
+      continue;
+    }
+    for (const Stage & t : stages) {
+      if (&t == &s || !is_rt(t) || same_levels(s, t) || !share_a_cpu(s, t)) {
+        continue;
+      }
+      const int low = detail::lowest_priority(s);
+      if (priority(t) >= low && priority(t) < priority(s)) {
+        return fail(
+          at(t) + " runs inside the band of " + at(s) +
+          " on a cpu they share. A stage with "
+          "deadline_ms runs its frames in the " +
+          std::to_string(kDeadlineBand - 1) +
+          " priorities below its own, which no other stage may take; give " +
+          detail::stage_name(t) + " a priority outside " + std::to_string(low) + " to " +
+          std::to_string(priority(s) - 1));
+      }
+    }
+  }
+  return {};
+}
+
 // Gives the workers of each chain with a deadline that deadline, the shortest where a stage sits on
 // several. A matched thread runs code capa cannot enter, so it keeps its one priority.
 auto set_deadlines(std::vector<Stage> & stages, const std::vector<Chain> & chains) -> Result<void>
@@ -840,6 +871,9 @@ auto Spec::load(const std::string & path) -> Result<Spec>
   if (auto r = check_criticality(spec.stages_, crit); !r) {
     return r.error();
   }
+  if (auto r = check_deadline_bands(spec.stages_); !r) {
+    return r.error();
+  }
   if (auto r = check_cpu_exclusivity(spec.stages_); !r) {
     return r.error();
   }
@@ -980,27 +1014,55 @@ auto republish_locked() -> std::string
   return record::publish(record::Writer::Bind, entries);
 }
 
-// Each stage's count for detail::unstamped(). Never erased, so a thread may point at its own.
-auto unstamped_count(const std::string & stage) -> std::atomic<std::uint64_t> &
+// What the threads of one stage met, by stage name. Never erased, so a thread may point at its own.
+struct StageCounts
+{
+  std::string name;
+  std::atomic<std::uint64_t> unstamped{0};
+  std::atomic<std::uint64_t> late{0};
+  std::atomic<std::uint64_t> refused_raises{0};
+  std::atomic<bool> far{false};    // a stamp kFarDeadlines deadlines old was seen
+  std::atomic<bool> stuck{false};  // the stage's thread runs below where its scopes put it
+};
+auto counts_of(const std::string & stage) -> StageCounts &
 {
   static std::mutex m;
-  static std::map<std::string, std::atomic<std::uint64_t>> by_stage;
+  static std::map<std::string, StageCounts> by_stage;
   const std::lock_guard<std::mutex> lock(m);
-  return by_stage[stage];
+  // Named once, before any thread holds it: refused() reads the name without the lock.
+  auto [it, fresh] = by_stage.try_emplace(stage);
+  if (fresh) {
+    it->second.name = stage;
+  }
+  return it->second;
 }
 
 std::atomic<std::uint64_t> edf_fallbacks{0};
+
+void count_fallback() noexcept
+{
+  if (edf_fallbacks.fetch_add(1, std::memory_order_relaxed) == 0) {
+    std::fputs(
+      "capa: a thread left capa_edf and sets its own five levels from here on; "
+      "capa::deadline_order_fallbacks() counts such threads\n",
+      stderr);
+  }
+}
 
 // What a DeadlineScope on this thread works with; a priority of 0 is none.
 struct Deadline
 {
   int priority = 0;
-  int level = 0;  // how far below `priority` the thread runs now
+  int level = 0;  // how far below `priority` the thread runs now; -1: not known
+  int want = 0;   // where the open scopes put it
   std::chrono::nanoseconds deadline{};
   std::chrono::nanoseconds step{};
-  std::atomic<std::uint64_t> * unstamped = nullptr;
+  StageCounts * counts = nullptr;
   int edf = -1;  // the capa_edf file this thread registered through; -1: it sets its levels
   std::int64_t job = -1;  // with edf: the deadline of the job the module runs, -1 none
+  bool stuck = false;     // a raise was refused and no later move got it where it is wanted
+  int open = 0;           // DeadlineScopes open on this thread, with a stage or without
+  std::optional<std::chrono::nanoseconds> left;  // the innermost one's left()
 
   // The module puts the thread back where it was when it registered: the stage as bound.
   void unregister() noexcept
@@ -1014,34 +1076,57 @@ struct Deadline
   }
 
   // A capa_edf call failed: the thread sets its own levels from here on, from its stage's priority.
+  // A refused UNREGISTER is a thread the module no longer holds, so where it runs is not known.
   void leave_edf() noexcept
   {
-    edf_fallbacks.fetch_add(1, std::memory_order_relaxed);
-    const int fd = std::exchange(edf, -1);
+    count_fallback();
     job = -1;
-    level = 0;
-    if (::ioctl(fd, CAPA_EDF_UNREGISTER) == 0) {
+    level = ::ioctl(std::exchange(edf, -1), CAPA_EDF_UNREGISTER) == 0 ? 0 : -1;
+  }
+
+  // Keeps the policy and SCHED_RESET_ON_FORK as bind set them. A refusal keeps the thread where it
+  // is, and the next move tries again.
+  void move_to(int to) noexcept
+  {
+    if (priority == 0) {
       return;
     }
-    sched_param param{};
-    param.sched_priority = priority;
-    if (::sched_setparam(0, &param) != 0) {
-      *this = {};
+    if (to != level) {
+      sched_param param{};
+      param.sched_priority = priority - to;
+      if (::sched_setparam(0, &param) != 0) {
+        refused();
+        return;
+      }
+      level = to;
+    }
+    if (stuck) {
+      stuck = false;
+      counts->stuck.store(false, std::memory_order_relaxed);
     }
   }
 
-  // Keeps the policy and SCHED_RESET_ON_FORK as bind set them.
-  void move_to(int to) noexcept
+  // The thread leaves the stage; a raise refused for it says nothing of the next thread.
+  void release() noexcept
   {
-    if (priority == 0 || to == level) {
-      return;
+    if (stuck) {
+      counts->stuck.store(false, std::memory_order_relaxed);
     }
-    sched_param param{};
-    param.sched_priority = priority - to;
-    if (::sched_setparam(0, &param) == 0) {
-      level = to;
-    } else {
-      *this = {};
+  }
+
+  // Lowering is never refused for want of permission, so a refusal is a raise.
+  void refused() noexcept
+  {
+    if (counts->refused_raises.fetch_add(1, std::memory_order_relaxed) == 0) {
+      std::fprintf(
+        stderr,
+        "capa: stage %s: the kernel refused to raise the thread back to %d (%s); it stays below "
+        "until a later scope raises it, and capa::refused_raises() counts such refusals\n",
+        counts->name.c_str(), priority, std::strerror(errno));
+    }
+    if (!stuck) {
+      stuck = true;
+      counts->stuck.store(true, std::memory_order_relaxed);
     }
   }
 };
@@ -1057,6 +1142,7 @@ struct Held
   ~Held()
   {
     by_deadline_here.unregister();
+    by_deadline_here.release();
     if (name.empty()) {
       return;
     }
@@ -1235,10 +1321,17 @@ auto apply_checked(const Stage & stage) -> Result<Report>
       "capa: stage " + detail::stage_name(stage) +
         " carries match, so the daemon sets it; binding it here would give it two owners"};
   }
+  const std::string name = detail::stage_name(stage);
+  if (by_deadline_here.open > 0) {
+    return Error{
+      ErrorKind::InvalidArgument,
+      "capa: stage " + name +
+        " is applied inside an open DeadlineScope; end the scope first, since it would end on "
+        "the new stage's state"};
+  }
   static std::once_flag atfork;
   std::call_once(atfork, [] { ::pthread_atfork(on_fork_prepare, on_fork_parent, on_fork_child); });
 
-  const std::string name = detail::stage_name(stage);
   // Taken before the thread is set, so a thread it starts afterwards is never among them.
   std::vector<record::Task> earlier = record::tasks_of(::getpid());
   const int self = this_tid();
@@ -1272,6 +1365,7 @@ auto apply_checked(const Stage & stage) -> Result<Report>
     held.name = name;
   }
   // The module would restore the thread to what it ran at when it registered, over this stage.
+  const bool registered = by_deadline_here.edf >= 0;
   by_deadline_here.unregister();
   auto applied = [&]() -> Result<Report> {
     auto pre = refused_for_permission_only(stage);
@@ -1284,6 +1378,10 @@ auto apply_checked(const Stage & stage) -> Result<Report>
     return apply_checked(stage.opts, stage.strict);
   }();
   if (!applied) {
+    // Back on its stage as bound, by its own levels.
+    if (registered) {
+      count_fallback();
+    }
     std::lock_guard<std::mutex> lock(c.m);
     c.by_stage.erase(name);
     held.name.clear();
@@ -1296,10 +1394,13 @@ auto apply_checked(const Stage & stage) -> Result<Report>
     return applied;
   }
   Report rep = *std::move(applied);
+  by_deadline_here.release();
   by_deadline_here = {};
   if (by_deadline(stage)) {
-    by_deadline_here = {
-      stage.opts.priority, 0, stage.deadline, stage.deadline_step, &unstamped_count(name)};
+    by_deadline_here.priority = stage.opts.priority;
+    by_deadline_here.deadline = stage.deadline;
+    by_deadline_here.step = stage.deadline_step;
+    by_deadline_here.counts = &counts_of(name);
     rep.findings.push_back(register_edf(stage, by_deadline_here));
   }
   for (auto & f : rep.findings) {
@@ -1320,87 +1421,152 @@ auto apply_checked(const Stage & stage) -> Result<Report>
   return rep;
 }
 
+namespace
+{
+using std::chrono::nanoseconds;
+
+auto saturated_sub(nanoseconds a, nanoseconds b) noexcept -> nanoseconds
+{
+  nanoseconds::rep r = 0;
+  if (__builtin_sub_overflow(a.count(), b.count(), &r)) {
+    return b.count() < 0 ? nanoseconds::max() : nanoseconds::min();
+  }
+  return nanoseconds(r);
+}
+
+auto saturated_add(nanoseconds a, nanoseconds b) noexcept -> nanoseconds
+{
+  nanoseconds::rep r = 0;
+  if (__builtin_add_overflow(a.count(), b.count(), &r)) {
+    return b.count() > 0 ? nanoseconds::max() : nanoseconds::min();
+  }
+  return nanoseconds(r);
+}
+}  // namespace
+
 DeadlineScope::DeadlineScope(std::chrono::nanoseconds age) noexcept
-: outer_(by_deadline_here.level), outer_job_(by_deadline_here.job)
+: outer_(by_deadline_here.want),
+  outer_job_(by_deadline_here.job),
+  outer_left_(by_deadline_here.left)
 {
   Deadline & here = by_deadline_here;
+  ++here.open;
   if (here.priority == 0) {
     return;
   }
-  const auto left = here.deadline - age;
+  const auto left = saturated_sub(here.deadline, age);
   if (here.edf >= 0) {
     // steady_clock is CLOCK_MONOTONIC on Linux, the module's clock. A second BEGIN replaces the
     // deadline of the job the outer scope began.
     capa_edf_begin b{};
     b.size = sizeof b;
     b.deadline_ns = std::max<std::int64_t>(
-      0, (std::chrono::steady_clock::now().time_since_epoch() + left).count());
+      0, saturated_add(std::chrono::steady_clock::now().time_since_epoch(), left).count());
     if (::ioctl(here.edf, CAPA_EDF_BEGIN, &b) == 0) {
       here.job = b.deadline_ns;
       left_ = std::chrono::nanoseconds(b.left_ns);
+      here.left = left_;
       return;
     }
     here.leave_edf();
-    if (here.priority == 0) {
-      return;
-    }
   }
-  here.move_to(static_cast<int>(
-    std::clamp<std::chrono::nanoseconds::rep>(left / here.step, 0, kDeadlineLevels - 1)));
+  const int was = here.level;
+  here.want = static_cast<int>(
+    std::clamp<std::chrono::nanoseconds::rep>(left / here.step, 0, kDeadlineLevels - 1));
+  here.move_to(here.want);
   // The kernel puts a thread that lowers itself first among its new equals, ahead of a frame that
   // was there before it.
-  if (here.level > outer_) {
+  if (here.level > was) {
     ::sched_yield();
   }
-  if (here.priority != 0) {
-    left_ = left;
-  }
+  left_ = left;
+  here.left = left_;
 }
 
 DeadlineScope::~DeadlineScope()
 {
   Deadline & here = by_deadline_here;
-  if (here.edf < 0) {
-    here.move_to(outer_);
-    return;
-  }
-  // Back to the outer scope's deadline; only the outermost ends the job.
-  capa_edf_begin b{};
-  b.size = sizeof b;
-  b.deadline_ns = outer_job_;
-  const int r =
-    outer_job_ >= 0 ? ::ioctl(here.edf, CAPA_EDF_BEGIN, &b) : ::ioctl(here.edf, CAPA_EDF_END);
-  if (r != 0) {
+  --here.open;
+  here.left = outer_left_;
+  if (here.edf >= 0) {
+    // Back to the outer scope's deadline; only the outermost ends the job.
+    capa_edf_begin b{};
+    b.size = sizeof b;
+    b.deadline_ns = outer_job_;
+    const int r =
+      outer_job_ >= 0 ? ::ioctl(here.edf, CAPA_EDF_BEGIN, &b) : ::ioctl(here.edf, CAPA_EDF_END);
+    if (r == 0) {
+      here.job = outer_job_;
+      return;
+    }
     here.leave_edf();
-    return;
   }
-  here.job = outer_job_;
+  here.want = outer_;
+  here.move_to(outer_);
 }
 
-namespace detail
+auto deadline_left() noexcept -> std::optional<std::chrono::nanoseconds>
 {
-
-StampScope::StampScope(std::optional<std::uint64_t> stamp_ns, std::int64_t now_ns) noexcept
-{
-  if (stamp_ns) {
-    // A ROS stamp's seconds are an int32, so it fits.
-    const auto stamp = static_cast<std::int64_t>(*stamp_ns);
-    scope_.emplace(std::chrono::nanoseconds(now_ns > stamp ? now_ns - stamp : 0));
-    return;
-  }
-  if (std::atomic<std::uint64_t> * n = by_deadline_here.unstamped) {
-    first_ = n->fetch_add(1, std::memory_order_relaxed) == 0;
-  }
+  return by_deadline_here.left;
 }
 
-auto unstamped(const Stage & stage) -> std::uint64_t
+auto refused_raises(const Stage & stage) -> std::uint64_t
 {
-  return unstamped_count(stage_name(stage)).load(std::memory_order_relaxed);
+  return counts_of(detail::stage_name(stage)).refused_raises.load(std::memory_order_relaxed);
 }
 
 auto deadline_order_fallbacks() -> std::uint64_t
 {
   return edf_fallbacks.load(std::memory_order_relaxed);
+}
+
+namespace detail
+{
+
+auto oldest_stamp(std::optional<std::uint64_t> oldest, std::optional<std::uint64_t> stamp) noexcept
+  -> std::optional<std::uint64_t>
+{
+  if (!stamp || *stamp == 0) {
+    return oldest;
+  }
+  return oldest && *oldest < *stamp ? oldest : stamp;
+}
+
+StampScope::StampScope(std::optional<std::uint64_t> stamp_ns, std::int64_t now_ns) noexcept
+{
+  StageCounts * counts = by_deadline_here.counts;
+  if (!stamp_ns) {
+    if (counts != nullptr) {
+      first_unstamped_ = counts->unstamped.fetch_add(1, std::memory_order_relaxed) == 0;
+    }
+    return;
+  }
+  // Compared unsigned, so a stamp past the int64 range is ahead of now too.
+  const bool past = now_ns > 0 && *stamp_ns < static_cast<std::uint64_t>(now_ns);
+  const auto age =
+    std::chrono::nanoseconds(past ? now_ns - static_cast<std::int64_t>(*stamp_ns) : 0);
+  scope_.emplace(age);
+  if (counts == nullptr) {
+    return;
+  }
+  if (scope_->left() && *scope_->left() < std::chrono::nanoseconds(0)) {
+    counts->late.fetch_add(1, std::memory_order_relaxed);
+  }
+  if (
+    age / kFarDeadlines > by_deadline_here.deadline &&
+    !counts->far.load(std::memory_order_relaxed)) {
+    first_far_ = !counts->far.exchange(true, std::memory_order_relaxed);
+  }
+}
+
+auto unstamped(const Stage & stage) -> std::uint64_t
+{
+  return counts_of(stage_name(stage)).unstamped.load(std::memory_order_relaxed);
+}
+
+auto late(const Stage & stage) -> std::uint64_t
+{
+  return counts_of(stage_name(stage)).late.load(std::memory_order_relaxed);
 }
 
 }  // namespace detail
@@ -1640,6 +1806,24 @@ auto verify(const Stage & stage, int tid, std::chrono::milliseconds window) -> R
         (by_deadline(stage) ? std::to_string(detail::lowest_priority(stage)) + " to "
                             : std::string()) +
         std::to_string(want_priority) + " and its thread runs at " + std::to_string(st.priority));
+  }
+  // Only the thread's own process knows where its scopes want it.
+  if (by_deadline(stage) && !stage.external) {
+    if (record::task_starttime(::getpid(), tid) == 0) {
+      add(
+        rep, "deadline-raise", Verdict::Unknown,
+        "stage " + where +
+          ": its thread is not of this process, and only that process sees a refused raise");
+    } else if (counts_of(where).stuck.load(std::memory_order_relaxed)) {
+      add(
+        rep, "deadline-raise", Verdict::Warn,
+        "stage " + where + ": the kernel refused to raise its thread back to " +
+          std::to_string(want_priority) + " (" + std::to_string(refused_raises(stage)) +
+          " times in all); it runs at " + std::to_string(st.priority) +
+          " until a later scope raises it");
+    } else {
+      add(rep, "deadline-raise", Verdict::Ok, "stage " + where + ": no refused raise outstanding");
+    }
   }
 
   if (stage.external || !rt_expected) {

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <functional>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -53,6 +54,20 @@ void doc_apply(const capa::Spec & spec)
   }
   rep = capa::bind("/perception_node", "infer");  // the stage from CAPA_SPEC
   // [doc:/apply]
+}
+
+void doc_deadline_left(const std::function<void(const flux::Frame &)> & process)
+{
+  // [doc:deadline_left]
+  auto on_frame = [&](const flux::Frame & frame) {
+    const std::optional<std::chrono::nanoseconds> left = capa::deadline_left();
+    if (left && *left < std::chrono::nanoseconds(0)) {
+      return;  // the hook's scope began past the deadline
+    }
+    process(frame);
+  };
+  // [doc:/deadline_left]
+  (void)on_frame;
 }
 
 class Detector : public rclcpp::Node

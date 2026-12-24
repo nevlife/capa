@@ -567,3 +567,102 @@ def test_bind_needs_an_executor_with_on_callback(node, deadline_stage):
 
     with pytest.raises(TypeError, match="on_callback"):
         capa.flux.bind(OldExecutor(), node, MutuallyExclusiveCallbackGroup(), "work")
+
+
+# A Join's latest input hands the same frame to every run: its stamp says nothing of the run's
+# age. A run whose consumed input has no stamp (one never set reads 0) is unstamped.
+def test_a_joins_latest_input_does_not_set_the_age(node, deadline_stage, Imu):  # noqa: N803
+    pubs = [
+        flux.Publisher(
+            node,
+            f"/pytest/dl/latest_{k}",
+            fingerprint=Imu.FINGERPRINT__,
+            slot_size=4096,
+            slot_count=4,
+        )
+        for k in "ap"
+    ]
+    a, pose = (flux.Subscription(node, p.topic_name, fingerprint=Imu.FINGERPRINT__) for p in pubs)
+    at = []
+    group = MutuallyExclusiveCallbackGroup()
+    ex = flux.PartitionedExecutor()
+    options = flux.JoinOptions(latest=[pose])
+    ex.add(flux.Join([a], lambda _f: at.append(capa.current().priority), options), group)
+    capa.flux.bind(ex, node, group, "work")
+    before = capa.flux.unstamped(deadline_stage)
+    spun = _Spun(ex, [a, pose])
+    try:
+        _stamped(node, pubs[1], Imu, 0.2)
+        _stamped(node, pubs[0], Imu, 0)
+        assert _until(lambda: len(at) == 1)
+        b = Imu.build__(pubs[0])
+        b.set__header__stamp(0, 0)
+        assert b.commit__() == flux.Published.OK
+        assert _until(lambda: len(at) == 2)
+    finally:
+        spun.stop()
+    assert at == [16, 20]
+    assert capa.flux.unstamped(deadline_stage) - before == 1
+
+
+# The group already has a callback hook, so capa's is refused: the thread is left as capa found
+# it rather than bound without the hook.
+def test_a_refused_callback_hook_leaves_the_group_unbound(node, deadline_stage, Imu):  # noqa: N803
+    pub = flux.Publisher(
+        node, "/pytest/dl/refused", fingerprint=Imu.FINGERPRINT__, slot_size=4096, slot_count=4
+    )
+    at = []
+    sub = flux.Subscription(
+        node,
+        pub.topic_name,
+        callback=lambda _f: at.append(capa.current().priority),
+        fingerprint=Imu.FINGERPRINT__,
+    )
+    group = MutuallyExclusiveCallbackGroup()
+    ex = flux.PartitionedExecutor()
+    ex.add(sub, group)
+    ex.on_callback(group, lambda frames, latest, run: run())
+    unbound = capa.current().priority
+    with pytest.raises(flux.InvalidArgument):
+        capa.flux.bind(ex, node, group, "work")
+    spun = _Spun(ex, [sub])
+    try:
+        _stamped(node, pub, Imu, 0)
+        assert _until(lambda: at)
+    finally:
+        spun.stop()
+    assert at == [unbound]
+
+
+# A frame past its deadline runs at the stage's priority and is counted; deadline_left() tells the
+# callback, which may skip it.
+def test_a_callback_past_its_deadline_is_counted_and_sees_its_time_left(
+    node,
+    deadline_stage,
+    Imu,  # noqa: N803
+):
+    pub = flux.Publisher(
+        node, "/pytest/dl/late", fingerprint=Imu.FINGERPRINT__, slot_size=4096, slot_count=4
+    )
+    at = []
+
+    def callback(_frame):
+        left = capa.deadline_left()
+        at.append((capa.current().priority, left is not None and left < timedelta(0)))
+
+    sub = flux.Subscription(node, pub.topic_name, callback=callback, fingerprint=Imu.FINGERPRINT__)
+    group = MutuallyExclusiveCallbackGroup()
+    ex = flux.PartitionedExecutor()
+    ex.add(sub, group)
+    capa.flux.bind(ex, node, group, "work")
+    before = capa.flux.late(deadline_stage)
+    spun = _Spun(ex, [sub])
+    try:
+        _stamped(node, pub, Imu, 0.01)
+        assert _until(lambda: len(at) == 1)
+        _stamped(node, pub, Imu, 0.06)
+        assert _until(lambda: len(at) == 2)
+    finally:
+        spun.stop()
+    assert at == [(16, False), (20, True)]
+    assert capa.flux.late(deadline_stage) - before == 1
