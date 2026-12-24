@@ -36,6 +36,13 @@ auto cpu_text(const std::vector<std::uint32_t> & cpus) -> std::string
   return "[" + out + "]";
 }
 
+// `with` decides when the scope starts and ends; the garbage collector would not.
+struct DeadlineWith
+{
+  std::chrono::nanoseconds age{0};
+  std::optional<capa::DeadlineScope> scope;
+};
+
 }  // namespace
 
 NB_MODULE(_capa, m)  // NOLINT(modernize-use-trailing-return-type): the macro writes the signature
@@ -162,6 +169,8 @@ NB_MODULE(_capa, m)  // NOLINT(modernize-use-trailing-return-type): the macro wr
     .def_ro("children_cpus", &capa::Stage::children_cpus)
     .def_ro("opts", &capa::Stage::opts)
     .def_ro("strict", &capa::Stage::strict)
+    .def_ro("deadline", &capa::Stage::deadline)
+    .def_ro("deadline_step", &capa::Stage::deadline_step)
     .def_ro("chain", &capa::Stage::chain);
 
   nb::class_<capa::Spec>(m, "Spec")
@@ -220,6 +229,29 @@ NB_MODULE(_capa, m)  // NOLINT(modernize-use-trailing-return-type): the macro wr
       return unwrap(capa::bind_declared(target, group));
     },
     "target"_a, "group"_a = "");
+  nb::class_<DeadlineWith>(m, "DeadlineScope")
+    .def(
+      "__init__",
+      [](DeadlineWith * self, std::chrono::nanoseconds age) {
+        new (self) DeadlineWith{age, std::nullopt};
+      },
+      "age"_a)
+    .def(
+      "__enter__",
+      [](DeadlineWith & self) -> DeadlineWith & {
+        self.scope.emplace(self.age);
+        return self;
+      },
+      nb::rv_policy::reference)
+    .def(
+      "__exit__",
+      [](DeadlineWith & self, const nb::handle &, const nb::handle &, const nb::handle &) {
+        self.scope.reset();
+      },
+      "exc_type"_a.none(), "exc"_a.none(), "traceback"_a.none())
+    .def("left", [](const DeadlineWith & self) {
+      return self.scope ? self.scope->left() : std::nullopt;
+    });
   m.def("current", &capa::current);
   m.def("this_tid", &capa::this_tid, "The kernel tid; threading.get_ident() is not this number.");
   m.def("observe", [](int tid) { return unwrap(capa::observe(tid)); }, "tid"_a);

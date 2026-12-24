@@ -6,6 +6,8 @@
 #include <composition_interfaces/srv/load_node.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include <std_msgs/msg/u_int64.hpp>
+
 #include <gtest/gtest.h>
 #include <rcutils/logging.h>
 #include <unistd.h>
@@ -17,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -195,6 +198,29 @@ protected:
     return error_;
   }
 
+  // What priority the planner's callback ran at for a message of this age; -1 without an answer.
+  auto ran_at(std::uint64_t age_ms) -> int
+  {
+    using std_msgs::msg::UInt64;
+    std::promise<int> got;
+    const auto sub = client_->create_subscription<UInt64>(
+      "/capa_ct/ran_at", 10,
+      [&](const UInt64 & priority) { got.set_value(static_cast<int>(priority.data)); });
+    const auto pub = client_->create_publisher<UInt64>("/capa_ct/odom", 10);
+    if (!eventually(
+          [&] { return sub->get_publisher_count() > 0 && pub->get_subscription_count() > 0; })) {
+      return -1;
+    }
+    UInt64 age;
+    age.data = age_ms;
+    pub->publish(age);
+    auto f = got.get_future();
+    rclcpp::executors::SingleThreadedExecutor ex;
+    ex.add_node(client_);
+    return ex.spin_until_future_complete(f, 10s) == rclcpp::FutureReturnCode::SUCCESS ? f.get()
+                                                                                      : -1;
+  }
+
   [[nodiscard]] auto manager() const -> Manager & { return *manager_; }
   [[nodiscard]] auto done() const -> bool { return done_.load(); }
 
@@ -296,4 +322,27 @@ TEST_F(Container, TwoStagesOnOneGroupRefuseTheLoad)
   EXPECT_FALSE(response->success);
   EXPECT_NE(response->error_message.find("one group is one thread"), std::string::npos)
     << response->error_message;
+}
+
+// The container binds the thread and the component, a library with its own copy of capa_core, opens
+// the scope. Both use the executable's copy only because it is exported: rclcpp's tracetools has
+// every executable linked with -rdynamic.
+TEST_F(Container, AComponentsScopeSeesTheStageTheContainerBound)
+{
+  capa::Options fifo;
+  fifo.policy = capa::Policy::Fifo;
+  fifo.priority = 20;
+  if (!must(capa::preflight(fifo)).ok()) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  start(
+    "capa:\n  chains:\n"
+    "    c:\n"
+    "      target: soft\n"
+    "      deadline_ms: 50\n"
+    "      stages:\n"
+    "        - {node: /planner, policy: fifo, priority: 20}\n");
+  ASSERT_TRUE(wait(load_planner())->success);
+  EXPECT_EQ(ran_at(0), 16);
+  EXPECT_EQ(ran_at(60), 20);
 }

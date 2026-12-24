@@ -9,6 +9,7 @@ Affinity carries most of the checking because it needs no privilege.
 
 import os
 import threading
+from datetime import timedelta
 
 import pytest
 
@@ -472,4 +473,52 @@ def test_chains_sit_under_capa_beside_ormas_rules(tmp_path):
     assert capa.Spec.load(str(path)).stage("me") is not None
     path.write_text(chain[2:])
     with pytest.raises(RuntimeError, match="chains moved under capa:"):
+        capa.Spec.load(str(path))
+
+
+def test_a_deadline_scope_runs_the_thread_by_the_time_left(tmp_path, monkeypatch):
+    path = tmp_path / "deadline.yaml"
+    path.write_text(
+        "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 50\n      stages:\n"
+        "        - {node: /a, policy: fifo, priority: 20}\n"
+    )
+    monkeypatch.setenv("CAPA_SPEC", str(path))
+    stage = capa.Spec.load().stage("/a")
+    assert (stage.deadline, stage.deadline_step) == (
+        timedelta(milliseconds=50),
+        timedelta(milliseconds=5),
+    )
+    if capa.preflight(stage.opts).find("policy-permission").verdict != capa.Verdict.Ok:
+        pytest.skip("capa-cap:rtprio no SCHED_FIFO here")
+    got = []
+
+    def worker():
+        capa.bind("/a")
+        with capa.DeadlineScope(timedelta(milliseconds=38)) as scope:
+            got.append((capa.current().priority, scope.left()))
+        with pytest.raises(KeyError), capa.DeadlineScope(timedelta(0)):
+            got.append(capa.current().priority)
+            raise KeyError
+        got.append(capa.current().priority)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(timeout=5.0)
+    assert got == [(18, timedelta(milliseconds=12)), 16, 20]
+
+
+def test_a_deadline_scope_does_nothing_on_an_unbound_thread():
+    before = capa.current()
+    with capa.DeadlineScope(timedelta(0)) as scope:
+        assert scope.left() is None
+        assert capa.current().priority == before.priority
+
+
+def test_the_file_refuses_a_deadline_that_would_not_order_frames(tmp_path):
+    path = tmp_path / "hard.yaml"
+    path.write_text(
+        "capa:\n  chains:\n    c:\n      target: hard\n      deadline_ms: 50\n      stages:\n"
+        "        - {node: /a, policy: fifo, priority: 20}\n"
+    )
+    with pytest.raises(RuntimeError, match="declare the chain soft"):
         capa.Spec.load(str(path))

@@ -5,6 +5,7 @@ import threading
 from ._capa import (
     Binding,
     Children,
+    DeadlineScope,
     Finding,
     GroupContent,
     Holds,
@@ -33,6 +34,7 @@ from ._capa import (
 __all__ = [
     "Binding",
     "Children",
+    "DeadlineScope",
     "Finding",
     "GroupContent",
     "Holds",

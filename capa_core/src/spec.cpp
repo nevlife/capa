@@ -54,6 +54,12 @@ auto reject_external(const Stage & stage, const char * caller) -> Result<void>
                                   caller};
 }
 
+auto lowest_priority(const Stage & stage) -> int
+{
+  const int own = stage.external ? stage.expect_priority : stage.opts.priority;
+  return own - (stage.deadline.count() > 0 ? kDeadlineLevels - 1 : 0);
+}
+
 }  // namespace detail
 
 namespace
@@ -146,6 +152,17 @@ auto is_rt(const Stage & s) -> bool
 auto priority(const Stage & s) -> int
 {
   return s.external ? s.expect_priority : s.opts.priority;
+}
+
+auto by_deadline(const Stage & s) -> bool
+{
+  return s.deadline.count() > 0;
+}
+
+// Two stages whose levels are compared with each other: any order between them is by deadline.
+auto same_levels(const Stage & a, const Stage & b) -> bool
+{
+  return by_deadline(a) && by_deadline(b) && priority(a) == priority(b);
 }
 
 // No cpus means any cpu, and an external stage's cpus are not in the file: both may land on any
@@ -390,11 +407,14 @@ struct Chain
 {
   std::string name;
   std::vector<std::size_t> members;  // indices into the spec's stages, in flow order
+  std::chrono::milliseconds deadline{0};
 };
 
 auto at(const Stage & s) -> std::string
 {
-  return detail::stage_name(s) + " (" + std::to_string(priority(s)) + ")";
+  return detail::stage_name(s) + " (" +
+         (by_deadline(s) ? std::to_string(detail::lowest_priority(s)) + " to " : std::string()) +
+         std::to_string(priority(s)) + ")";
 }
 
 // A SCHED_OTHER stage that wakes the RT stages after it on a cpu they share is preempted by the
@@ -443,7 +463,7 @@ auto check_flow(const std::vector<Stage> & stages, const Chain & chain) -> Resul
       if (down.kind != Kind::Worker || !is_rt(down) || !share_a_cpu(up, down)) {
         continue;
       }
-      if (priority(down) < priority(up)) {
+      if (!same_levels(up, down) && detail::lowest_priority(down) < priority(up)) {
         return fail(
           "chain " + chain.name + ": " + at(up) + " runs above " + at(down) +
           ", which is downstream of it on a cpu they share. An upstream stage that preempts a "
@@ -493,13 +513,97 @@ auto check_criticality(const std::vector<Stage> & stages, const std::vector<int>
       if (!is_rt(stages[a]) || !is_rt(stages[b]) || !share_a_cpu(stages[a], stages[b])) {
         continue;
       }
-      if (priority(stages[a]) <= priority(stages[b])) {
+      if (detail::lowest_priority(stages[a]) <= priority(stages[b])) {
         return fail(
           at(stages[a]) + " sits on a chain of criticality " + std::to_string(crit[a]) +
           " and does not run above " + at(stages[b]) + " (criticality " + std::to_string(crit[b]) +
           ") on a cpu they share. The more critical chain comes first on a shared cpu");
       }
     }
+  }
+  return {};
+}
+
+// Gives the workers of each chain with a deadline that deadline, the shortest where a stage sits on
+// several. A matched thread runs code capa cannot enter, so it keeps its one priority.
+auto set_deadlines(std::vector<Stage> & stages, const std::vector<Chain> & chains) -> Result<void>
+{
+  for (const Chain & chain : chains) {
+    if (chain.deadline.count() == 0) {
+      continue;
+    }
+    bool any = false;
+    for (auto i : chain.members) {
+      Stage & s = stages[i];
+      if (s.external || s.kind != Kind::Worker || !s.match.empty() || !is_rt(s)) {
+        continue;
+      }
+      if (s.opts.policy != Policy::Fifo) {
+        return fail(
+          "chain " + chain.name + " has deadline_ms, and " + detail::stage_name(s) +
+          " is rr: the timeslice would mix frames of one level. Use fifo");
+      }
+      if (s.opts.children == Children::Inherit) {
+        return fail(
+          "chain " + chain.name + " has deadline_ms, and " + detail::stage_name(s) +
+          " has children: inherit. A child would keep the priority of the moment it was started");
+      }
+      if (s.opts.priority < kDeadlineLevels) {
+        return fail(
+          "chain " + chain.name + " has deadline_ms, which runs " + at(s) + " up to " +
+          std::to_string(kDeadlineLevels - 1) + " below its priority; give it " +
+          std::to_string(kDeadlineLevels) + " or more");
+      }
+      s.deadline = by_deadline(s) ? std::min(s.deadline, chain.deadline) : chain.deadline;
+      any = true;
+    }
+    if (!any) {
+      return fail(
+        "chain " + chain.name + " has deadline_ms, but no worker that capa sets to fifo to use it");
+    }
+  }
+  return {};
+}
+
+// On a shared cpu, levels order frames only among stages that have the same ones: the same
+// priority, and the same time to a level, so that comes from the longest deadline of them all.
+auto set_deadline_steps(std::vector<Stage> & stages, const std::vector<int> & crit) -> Result<void>
+{
+  for (std::size_t a = 0; a < stages.size(); ++a) {
+    for (std::size_t b = a + 1; b < stages.size(); ++b) {
+      const Stage & x = stages[a];
+      const Stage & y = stages[b];
+      if (
+        by_deadline(x) && by_deadline(y) && crit[a] == crit[b] && share_a_cpu(x, y) &&
+        priority(x) != priority(y)) {
+        return fail(
+          at(x) + " and " + at(y) +
+          " are ordered by their chains' deadline_ms on a cpu they share, so they need the same "
+          "priority");
+      }
+    }
+  }
+  std::vector<std::chrono::nanoseconds> longest;
+  longest.reserve(stages.size());
+  for (const Stage & s : stages) {
+    longest.emplace_back(s.deadline);
+  }
+  // Stages that meet on no cpu may both meet a third, hence the passes; each raises one or ends it.
+  for (bool raised = true; raised;) {
+    raised = false;
+    for (std::size_t a = 0; a < stages.size(); ++a) {
+      for (std::size_t b = 0; b < stages.size(); ++b) {
+        if (
+          longest[a] < longest[b] && same_levels(stages[a], stages[b]) &&
+          share_a_cpu(stages[a], stages[b])) {
+          longest[a] = longest[b];
+          raised = true;
+        }
+      }
+    }
+  }
+  for (std::size_t i = 0; i < stages.size(); ++i) {
+    stages[i].deadline_step = longest[i] / (2 * kDeadlineLevels);
   }
   return {};
 }
@@ -583,13 +687,13 @@ auto Spec::load(const std::string & path) -> Result<Spec>
       return fail("'" + path + "' has no capa.chains mapping");
     }
     for (const auto & kv : capa["chains"]) {
-      Chain chain{kv.first.as<std::string>(), {}};
+      Chain chain{kv.first.as<std::string>(), {}, {}};
       const YAML::Node & body = kv.second;
       if (!body.IsMap()) {
         return fail("chain " + chain.name + " is not a mapping");
       }
-      if (auto r =
-            reject_unknown_keys(body, {"target", "stages", "criticality"}, "chain " + chain.name);
+      if (auto r = reject_unknown_keys(
+            body, {"target", "stages", "criticality", "deadline_ms"}, "chain " + chain.name);
           !r) {
         return r.error();
       }
@@ -601,6 +705,18 @@ auto Spec::load(const std::string & path) -> Result<Spec>
       const int criticality = body["criticality"] ? body["criticality"].as<int>() : 0;
       if (criticality < 0) {
         return fail("chain " + chain.name + ": criticality must be 0 or more");
+      }
+      if (body["deadline_ms"]) {
+        chain.deadline = std::chrono::milliseconds(body["deadline_ms"].as<int>());
+        if (chain.deadline.count() <= 0) {
+          return fail("chain " + chain.name + ": deadline_ms must be more than 0");
+        }
+        if (strict == Strictness::Hard) {
+          return fail(
+            "chain " + chain.name +
+            " is hard, so each of its workers has a cpu to itself and deadline_ms has no other "
+            "stage to order it with; declare the chain soft or drop deadline_ms");
+        }
       }
       if (!body["stages"] || !body["stages"].IsSequence() || body["stages"].size() == 0) {
         return fail("chain " + chain.name + " has no stages sequence");
@@ -673,6 +789,12 @@ auto Spec::load(const std::string & path) -> Result<Spec>
     }
   }
 
+  if (auto r = set_deadlines(spec.stages_, chains); !r) {
+    return r.error();
+  }
+  if (auto r = set_deadline_steps(spec.stages_, crit); !r) {
+    return r.error();
+  }
   for (const auto & chain : chains) {
     if (auto r = check_flow(spec.stages_, chain); !r) {
       return r.error();
@@ -840,6 +962,31 @@ struct Held
 };
 thread_local Held held;
 
+// What a DeadlineScope on this thread works with; a priority of 0 is none.
+struct Deadline
+{
+  int priority = 0;
+  int level = 0;  // how far below `priority` the thread runs now
+  std::chrono::nanoseconds deadline{};
+  std::chrono::nanoseconds step{};
+
+  // Keeps the policy and SCHED_RESET_ON_FORK as bind set them.
+  void move_to(int to) noexcept
+  {
+    if (priority == 0 || to == level) {
+      return;
+    }
+    sched_param param{};
+    param.sched_priority = priority - to;
+    if (::sched_setparam(0, &param) == 0) {
+      level = to;
+    } else {
+      *this = {};
+    }
+  }
+};
+thread_local Deadline by_deadline_here;
+
 // A forked child has one thread and none of the parent's stages, and the parent's record is not
 // its to write. Holding the lock across fork keeps the child from inheriting a locked mutex.
 void on_fork_prepare()
@@ -854,6 +1001,7 @@ void on_fork_child()
 {
   claims().by_stage.clear();
   held.name.clear();
+  by_deadline_here = {};
   record::forget_after_fork();
   claims().m.unlock();
 }
@@ -875,7 +1023,9 @@ auto blocks(const Finding & f, Strictness strict) -> bool
 auto refused_for_permission_only(const Stage & stage) -> Result<std::optional<Report>>
 {
   const Options & o = stage.opts;
-  if (o.policy == Policy::Inherit && o.cpus.empty()) {
+  // capad could set a stage with a deadline, but the thread could not raise itself back after a
+  // frame: it needs the permission itself.
+  if ((o.policy == Policy::Inherit && o.cpus.empty()) || by_deadline(stage)) {
     return std::optional<Report>();
   }
   auto pre = detail::preflight_to(0, o, 0, stage.strict);
@@ -1013,6 +1163,10 @@ auto apply_checked(const Stage & stage) -> Result<Report>
     return applied;
   }
   Report rep = *std::move(applied);
+  by_deadline_here = {};
+  if (by_deadline(stage)) {
+    by_deadline_here = {stage.opts.priority, 0, stage.deadline, stage.deadline_step};
+  }
   for (auto & f : rep.findings) {
     if (f.id == "priority-order") {
       f = {"priority-order", Verdict::Ok, "checked against the whole chain file at load"};
@@ -1029,6 +1183,30 @@ auto apply_checked(const Stage & stage) -> Result<Report>
          name});
   }
   return rep;
+}
+
+DeadlineScope::DeadlineScope(std::chrono::nanoseconds age) noexcept : outer_(by_deadline_here.level)
+{
+  Deadline & here = by_deadline_here;
+  if (here.priority == 0) {
+    return;
+  }
+  const auto left = here.deadline - age;
+  here.move_to(static_cast<int>(
+    std::clamp<std::chrono::nanoseconds::rep>(left / here.step, 0, kDeadlineLevels - 1)));
+  // The kernel puts a thread that lowers itself first among its new equals, ahead of a frame that
+  // was there before it.
+  if (here.level > outer_) {
+    ::sched_yield();
+  }
+  if (here.priority != 0) {
+    left_ = left;
+  }
+}
+
+DeadlineScope::~DeadlineScope()
+{
+  by_deadline_here.move_to(outer_);
 }
 
 auto bindings() -> std::vector<Binding>
@@ -1259,9 +1437,13 @@ auto verify(const Stage & stage, int tid, std::chrono::milliseconds window) -> R
         std::to_string(st.priority));
   } else {
     add(
-      rep, "observed-priority", want_priority == st.priority ? Verdict::Ok : Verdict::Fail,
-      "stage " + where + " declares priority " + std::to_string(want_priority) +
-        " and its thread runs at " + std::to_string(st.priority));
+      rep, "observed-priority",
+      st.priority >= detail::lowest_priority(stage) && st.priority <= want_priority ? Verdict::Ok
+                                                                                    : Verdict::Fail,
+      "stage " + where + " declares priority " +
+        (by_deadline(stage) ? std::to_string(detail::lowest_priority(stage)) + " to "
+                            : std::string()) +
+        std::to_string(want_priority) + " and its thread runs at " + std::to_string(st.priority));
   }
 
   if (stage.external || !rt_expected) {
@@ -1289,6 +1471,8 @@ auto verify(const Stage & stage, int tid, std::chrono::milliseconds window) -> R
       "stage " + where + " declares cpus " + cpu_list(stage.opts.cpus) +
         " and its thread may run on " + cpu_list(st.cpus));
   }
+  // It may have moved since it was observed; only above its own priority is it boosted.
+  st.priority = by_deadline(stage) ? std::max(st.priority, want_priority) : st.priority;
   host::verify_now(rep, host::Fs{}, tid, st);
   if (window.count() > 0) {
     host::verify_window(rep, stage, tid, window);

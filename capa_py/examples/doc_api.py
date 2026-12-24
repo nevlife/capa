@@ -3,8 +3,10 @@
 Kept equal by scripts/check_doc_examples.py; capa_py/test/test_doc_examples.py checks the names."""
 
 
-def doc_python(node, ex, group, run_inference):
+def doc_python(node, ex, group, run_inference, age):
     # [doc:python]
+    from datetime import timedelta
+
     import capa
     import capa.flux
 
@@ -16,5 +18,8 @@ def doc_python(node, ex, group, run_inference):
     if not rep.ok():
         print(rep.to_string())
     state = capa.current()  # state.policy compares with os.SCHED_FIFO
+
+    with capa.DeadlineScope(age) as scope:  # a datetime.timedelta
+        late = scope.left() is not None and scope.left() < timedelta(0)
     # [doc:/python]
-    return t, state
+    return t, state, late

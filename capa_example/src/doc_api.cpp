@@ -2,6 +2,10 @@
 #include "capa/spec.hpp"
 #include "flux/partitioned_executor.hpp"
 
+#include <rclcpp/rclcpp.hpp>
+
+#include <sensor_msgs/msg/image.hpp>
+
 #include <chrono>
 #include <cstdio>
 #include <functional>
@@ -49,6 +53,41 @@ void doc_apply(const capa::Spec & spec)
   }
   rep = capa::bind("/perception_node", "infer");  // the stage from CAPA_SPEC
   // [doc:/apply]
+}
+
+class Detector : public rclcpp::Node
+{
+  using rclcpp::Node::Node;
+
+  // [doc:deadline]
+  void on_image(const sensor_msgs::msg::Image & image)
+  {
+    const rclcpp::Duration age =
+      now() - rclcpp::Time(image.header.stamp, get_clock()->get_clock_type());
+    const capa::DeadlineScope scope(age.to_chrono<std::chrono::nanoseconds>());
+    if (scope.left() && *scope.left() < std::chrono::nanoseconds(0)) {
+      return;  // already past its deadline
+    }
+    detect(image);
+  }
+  // [doc:/deadline]
+
+  static void detect(const sensor_msgs::msg::Image & image);
+
+public:
+  void start()
+  {
+    sub_ = create_subscription<sensor_msgs::msg::Image>(
+      "image", 1, [this](const sensor_msgs::msg::Image & image) { on_image(image); });
+  }
+
+private:
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub_;
+};
+
+void Detector::detect(const sensor_msgs::msg::Image & image)
+{
+  (void)image;
 }
 
 void doc_check(const capa::Spec & spec, const capa::Stage & stage, const capa::Options & o)

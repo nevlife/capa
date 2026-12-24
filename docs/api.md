@@ -90,6 +90,7 @@ capa:
 | --- | --- | --- |
 | `target` | 체인 | `hard` 또는 `soft`. 필수 |
 | `criticality` | 체인 | 0 이상, 기본 0 |
+| `deadline_ms` | 체인 | 체인의 마감(ms). 마감이 가까운 프레임을 먼저 실행한다(3절 "마감이 가까운 프레임 먼저"). `soft` 체인만 |
 | `stages` | 체인 | 데이터가 흐르는 순서의 스레드들 |
 | `node`, `group` | stage | ROS 스레드의 노드 전체 이름과 그룹 라벨 |
 | `name` | stage | ROS가 아닌 스레드의 이름. `/`로 시작하지 않고 `group`이 없다 |
@@ -115,6 +116,7 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 | release | release stage는 CPU를 공유 가능한 같은 체인의 모든 worker보다 엄격히 높다 |
 | 중요도 | 공유 CPU에서 더 중요한 체인의 RT stage는 덜 중요한 체인의 RT stage보다 모두 엄격히 높다 |
 | hard 코어 | hard 체인이 적용된 곳에서 RT worker 둘을 한 CPU에 고정하지 않는다 |
+| 마감 | `deadline_ms`가 있는 체인의 stage들은 공유 CPU에서 우선순위가 같다. `policy: fifo`, `priority` 5 이상, `children: reset`이어야 한다 |
 | 선언 하나 | 두 체인에 나오는 stage는 두 곳에서 같게 선언한다 |
 | 이름 하나 | 두 stage가 같은 이름을 가지지 않는다 |
 | 그룹 하나 | 한 노드의 두 stage가 같은 것을 `holds`하지 않는다 |
@@ -124,7 +126,8 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 - release: release stage가 아래에 있으면 넘겨줄 일이 늦게 전달된다.
 - 중요도: 여러 체인에 속한 stage는 그중 가장 높은 중요도를 가진다.
 - hard 코어: SCHED_FIFO에는 타임슬라이스가 없어서 한 스레드가 block할 때까지 코어를 양보하지 않는다. release stage는 세지 않는다.
-- 선언 하나: strictness는 그중 가장 엄격한 것을 따른다.
+- 마감: `deadline_ms`가 있는 체인의 stage는 `priority`부터 4 아래까지 움직인다. 흐름, release, 중요도 규칙은 이 범위 전체로 검사하고, 오류 메시지는 `/a (16 to 20)`처럼 범위를 보여 준다. 같은 체인에 fifo worker가 하나도 없으면 거절한다.
+- 선언 하나: strictness는 그중 가장 엄격한 것을 따르고, 마감은 가장 짧은 것을 따른다.
 - 이름 하나: 노드 `/foo/bar`의 기본 그룹과 노드 `/foo`의 그룹 `bar`는 둘 다 `/foo/bar`다. 메시지, 기록, 데몬은 stage를 이 이름으로 부른다.
 - 그룹 하나: 그렇게 하면 두 stage가 한 그룹을 가리키게 된다.
 - "CPU를 공유 가능하다"는 `cpus`가 겹친다는 뜻이다. `cpus`가 없는 stage와 external stage는 어느 CPU에서도 실행되므로 모든 CPU를 공유한다.
@@ -142,7 +145,7 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 | `declared(node, groups)` | 그룹마다 파일이 선언한 stage 또는 null |
 
 - `declared`는 노드의 콜백 그룹 전부를 `GroupContent`(`is_default`, `subscriptions`, `services`)의 목록으로 받는다. 그룹 없는 stage는 기본 그룹의 것이고, `holds` stage는 그것이 가리키는 구독이나 서비스를 가진 그룹에 속한다. 라벨만 있는 stage, external stage, `match` stage는 찾지 않는다. 한 그룹을 두 stage가 가리키거나, 한 stage가 가리키는 것을 두 그룹이 가지면 추측하지 않고 거절한다.
-- `capa::Stage`는 `match`(`irq`, `process`, `arg`, `thread`, `empty()`를 가진 `Match`), `holds`(`subscription`, `service`, `empty()`를 가진 `Holds`), `children_cpus`, `node`, `group`, `name`, `kind`(`Kind::Worker` 또는 `Kind::Release`), `external`, `expect_priority`, `opts`, `strict`, `chain`(처음 선언한 체인)을 담는다.
+- `capa::Stage`는 `match`(`irq`, `process`, `arg`, `thread`, `empty()`를 가진 `Match`), `holds`(`subscription`, `service`, `empty()`를 가진 `Holds`), `children_cpus`, `node`, `group`, `name`, `kind`(`Kind::Worker` 또는 `Kind::Release`), `external`, `expect_priority`, `opts`, `strict`, `deadline`과 `deadline_step`(3절, 없으면 0), `chain`(처음 선언한 체인)을 담는다.
 
 ## 3. 적용
 
@@ -192,6 +195,53 @@ Linux는 새 스레드에 부모의 정책, 우선순위, CPU를 상속하고, `
 - affinity는 `children` 값과 관계없이 상속된다. 커널에 이를 막는 플래그가 없기 때문이다. 그래서 reset 자식도 stage의 CPU에서 실행되지만, stage 스레드가 잠든 동안에만 실행된다.
 - `Reset`으로 적용한 스레드는 `CAP_SYS_NICE` 없이 플래그를 해제 불가능하다. 같은 스레드를 나중에 `Inherit`으로 바꾸려면 그 권한이 필요하고, 권한이 없어 거절되면 메시지에 이 이유가 나온다.
 - 오래 실행되는 helper 스레드에 자기 스케줄이 필요하면 따로 stage로 선언한다. helper 안에서 bind하거나 `external`로 선언한다.
+
+### 마감이 가까운 프레임 먼저
+
+CPU 하나를 여러 체인이 나눠 쓰면, 고정 우선순위에서는 아래 체인의 프레임이 마감 직전이어도 위 체인이 끝날 때까지 기다린다. 체인에 `deadline_ms`를 적고 콜백 안에서 `DeadlineScope`를 열면, 그 콜백은 마감까지 남은 시간에 따라 정해진 우선순위로 실행된다.
+
+```yaml
+capa:
+  chains:
+    perception:
+      target: soft
+      deadline_ms: 100
+      stages:
+        - {node: /detector, policy: fifo, priority: 50, cpus: [4]}
+        - {node: /tracker, policy: fifo, priority: 50, cpus: [4]}
+    parking:
+      target: soft
+      deadline_ms: 200
+      stages:
+        - {node: /surround_view, policy: fifo, priority: 50, cpus: [4]}
+```
+
+```cpp doc:deadline
+void on_image(const sensor_msgs::msg::Image & image)
+{
+  const rclcpp::Duration age =
+    now() - rclcpp::Time(image.header.stamp, get_clock()->get_clock_type());
+  const capa::DeadlineScope scope(age.to_chrono<std::chrono::nanoseconds>());
+  if (scope.left() && *scope.left() < std::chrono::nanoseconds(0)) {
+    return;  // 이미 마감이 지난 프레임
+  }
+  detect(image);
+}
+```
+
+> **주의:** 마감이 지난 프레임을 계산하면, CPU가 모자랄 때(사용률 100% 이상) 고정 우선순위보다 늦는 프레임이 많아진다. 늦은 프레임이 가장 높은 단계로 실행되어 다음 프레임까지 늦게 만들기 때문이다. 위 예처럼 `left()`가 음수인 프레임은 건너뛴다.
+
+- `DeadlineScope(age)`의 `age`는 체인의 첫 노드가 프레임에 stamp를 찍은 뒤 지난 시간이다. 중간 노드는 받은 stamp를 바꾸지 않고 넘겨야 한다. 새로 찍으면 앞 단계가 쓴 시간이 빠진다.
+- 스레드는 기다리는 동안 `priority`로 있다가 scope 안에서 `priority`부터 4 아래까지의 다섯 단계 중 하나로 실행되고, scope가 끝나면 `priority`로 돌아온다. 마감이 지난 프레임은 `priority`로 실행된다.
+- 한 단계의 폭(`Stage::deadline_step`)은 CPU를 공유하는 체인의 마감 중 가장 긴 것의 1/10이다. 위 예에서는 20 ms이고, 남은 시간이 80 ms 이상이면 46, 20 ms 미만이면 50이다. 직접 정하지 않는다.
+- `left()`는 scope를 열 때 마감까지 남은 시간이고, 지났으면 음수다.
+- stage가 적용되어 scope가 동작하는지는 `left()`가 값을 갖는지로 확인한다.
+- 스레드에 `deadline_ms`가 있는 stage가 적용되지 않았으면 scope는 아무것도 하지 않고 `left()`가 비어 있다. `CAPA_SPEC`이 없을 때도 같으므로 노드 코드를 나누지 않아도 된다.
+- scope는 stage를 적용한 스레드에서, 콜백마다 맨 앞에 연다. scope를 열지 않는 콜백은 늘 `priority`로 실행되어 다른 체인보다 앞선다.
+- 콜백이 끝날 때마다 스레드가 스스로 우선순위를 올려야 하므로 `RLIMIT_RTPRIO`가 `priority` 이상이어야 한다. capad에 위임하지 않는다.
+- 효과는 CPU 하나의 사용률이 80%를 넘을 때 나타난다. 그보다 낮으면 고정 우선순위와 차이가 거의 없다.
+- 반드시 지켜야 하는 체인에는 사용하지 않는다. 그런 체인은 `hard`로 두어 CPU를 따로 주거나, `criticality`를 높여 다른 체인보다 늘 앞서게 한다.
+- `verify`는 `priority`부터 4 아래까지를 선언대로인 것으로 본다. `children: inherit`은 자식이 시작된 순간의 우선순위로 남으므로 거절한다. `match` stage와 release stage는 움직이지 않는다.
 
 ## 4. 확인
 
@@ -455,6 +505,8 @@ if (st && *st != nullptr) {
 ## 6. Python
 
 ```python doc:python
+from datetime import timedelta
+
 import capa
 import capa.flux
 
@@ -466,6 +518,9 @@ rep = capa.apply_checked(capa.Options(capa.Policy.Fifo, 20, [4]), capa.Strictnes
 if not rep.ok():
     print(rep.to_string())
 state = capa.current()          # state.policy는 os.SCHED_FIFO와 비교한다
+
+with capa.DeadlineScope(age) as scope:  # datetime.timedelta
+    late = scope.left() is not None and scope.left() < timedelta(0)
 ```
 
 1절부터 5절까지의 이름은 전부 `capa`나 `capa.flux`에 같은 인자로 있다. `Options(policy=, priority=, cpus=, children=)`는 키워드 인자도 받는다. C++ `ErrorKind`와 Python 예외의 대응은 다음과 같다.
@@ -484,6 +539,7 @@ Python은 RT 대상이 아니다. 어떤 우선순위를 적용해도 GIL과 GC 
 | --- | --- |
 | 실패를 C++에서는 `capa::Result`로, Python에서는 예외로 알린다 | 예외는 Python이 실패를 알리는 표준 방식이다 |
 | `spawn`이 C++에서는 `std::thread`, Python에서는 시작된 `threading.Thread`를 반환한다 | Python 함수는 Python이 시작한 스레드에서 실행되어야 한다 |
+| `DeadlineScope`가 C++에서는 변수의 수명, Python에서는 `with` 블록이다 | Python은 객체가 언제 사라지는지 정하지 않는다 |
 | `capa.flux`는 `group`이 `node`의 것인지 확인하지 않는다 | flux Python 그룹은 자기 노드를 모르며, stage의 노드는 `node`와 대조한다 |
 | `capa.flux`에서 `group=None`은 노드 단위(`add_node`에 준 노드) | rclpy는 단위를 그룹과 노드로 나누고, C++에는 그룹만 있다 |
 | `capa.flux.apply_checked`는 함수 하나가 `Options`와 `Stage`를 모두 받는다 | Python에는 overload가 없다 |
@@ -496,7 +552,7 @@ flux Python 그룹은 라벨로 `bind`한다. flux Python 그룹의 구독은 ex
 
 - 타이밍을 보장하지 않는다. 메모리 대역 간섭, GPU 드라이버 순서, 타이머 위상, 센서 간 disparity는 우선순위로 해결되지 않는다. preflight 통과는 호스트가 설정됐다는 뜻이지 마감을 지킨다는 뜻이 아니다.
 - 라이브러리는 코드 삽입이 불가능한 스레드(DDS 내부, SDK 스레드, IRQ 스레드)에 적용하지 않는다. `match`를 적은 stage는 데몬 `capad`가 적용하고, 데몬이 없으면 `external`로 선언하고 `verify`한다.
-- 우선순위를 정해 주지 않는다. 우선순위는 사람이 적고, capa는 파일 규칙으로 검사한다.
+- 우선순위를 정해 주지 않는다. 우선순위는 사람이 적고, capa는 파일 규칙으로 검사한다. `deadline_ms`는 사람이 적은 우선순위에서 4 아래까지의 범위에서만 순서를 바꾼다.
 - 지연을 측정하지 않는다. 측정 방법은 [`latency.md`](latency.md)에 있다.
 
 RT stage는 주기적으로 block해야 한다.

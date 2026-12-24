@@ -64,7 +64,7 @@ if(BUILD_TESTING)
   endif()
 
   add_library(capa_ros_test_components SHARED test/components.cpp)
-  target_link_libraries(capa_ros_test_components
+  target_link_libraries(capa_ros_test_components capa_core::capa_core
     flux_cpp::flux_cpp rclcpp::rclcpp rclcpp_components::component ${std_msgs_TARGETS})
   ament_add_gtest(test_component_container test/test_component_container.cpp TIMEOUT 120
     ENV CAPA_RUN_DIR=${CMAKE_CURRENT_BINARY_DIR}/run)

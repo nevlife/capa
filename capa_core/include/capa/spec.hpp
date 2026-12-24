@@ -70,8 +70,18 @@ struct Stage
   Options opts;                          // what capa applies (empty for external)
   Strictness strict = Strictness::Soft;  // the strictest `target` among the chains it sits on
 
+  // Of a worker capa sets, on a chain with a deadline: the shortest among its chains. The thread
+  // waits at opts.priority, and a DeadlineScope runs it up to kDeadlineLevels - 1 below. Zero:
+  // none.
+  std::chrono::milliseconds deadline{0};
+  std::chrono::nanoseconds deadline_step{0};  // the time left that is worth one priority
+
   std::string chain;  // which chain declared this, for error messages
 };
+
+// shortcut: 5 levels over half the longest deadline were as good as 30 in simulation, make them the
+// file's once a host shows otherwise.
+constexpr int kDeadlineLevels = 5;
 
 class Spec;
 
@@ -80,6 +90,8 @@ namespace detail
 // How messages spell a stage: `node`, `node/group`, or `name`.
 auto stage_name(const Stage & stage) -> std::string;
 auto reject_external(const Stage & stage, const char * caller) -> Result<void>;
+// The priority the stage's thread may go down to; its own without a deadline.
+auto lowest_priority(const Stage & stage) -> int;
 // Each chain's stages, as indices into stages(), in flow order.
 auto chains(const Spec & spec) -> const std::vector<std::vector<std::size_t>> &;
 }  // namespace detail
@@ -127,6 +139,32 @@ auto bind(const std::string & target, const std::string & group = "") -> Result<
 // file declares no stage there that a thread binds itself (none, external, or matched).
 auto bind_declared(const std::string & target, const std::string & group = "")
   -> Result<std::optional<Report>>;
+
+// The frame a callback works on, first in the callback: while it lives, the thread runs at a
+// priority by the time left to its chain's deadline_ms, and at its stage's own after. `age` is how
+// long ago the chain's source stamped the frame. On a thread that holds no stage with a deadline it
+// does nothing. On the bound thread only; a scope inside another ends at the outer one's priority.
+class DeadlineScope
+{
+public:
+  explicit DeadlineScope(std::chrono::nanoseconds age) noexcept;
+  ~DeadlineScope();
+  DeadlineScope(const DeadlineScope &) = delete;
+  auto operator=(const DeadlineScope &) -> DeadlineScope & = delete;
+  DeadlineScope(DeadlineScope &&) = delete;
+  auto operator=(DeadlineScope &&) -> DeadlineScope & = delete;
+
+  // What was left of the deadline at the start, negative once past. None when the thread has none,
+  // or the kernel refused a change: the thread then stays as it is and later scopes do nothing.
+  [[nodiscard]] auto left() const noexcept -> std::optional<std::chrono::nanoseconds>
+  {
+    return left_;
+  }
+
+private:
+  int outer_ = 0;
+  std::optional<std::chrono::nanoseconds> left_;
+};
 
 template <class F>
 auto spawn(const std::string & target, const std::string & group, F && fn) -> Result<std::thread>

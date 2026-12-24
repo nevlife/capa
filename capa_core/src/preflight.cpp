@@ -1297,7 +1297,7 @@ void foreign_rt(Report & rep, const Spec & spec, const std::vector<Task> & all)
     }
     std::vector<std::string> above;
     for (const auto & t : all) {
-      if ((t.policy != 1 && t.policy != 2) || t.rt_priority < s.opts.priority) {
+      if ((t.policy != 1 && t.policy != 2) || t.rt_priority < detail::lowest_priority(s)) {
         continue;
       }
       if (!overlap(t.cpus, s.opts.cpus) || t.comm.rfind("migration/", 0) == 0) {

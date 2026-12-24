@@ -33,7 +33,7 @@ install(TARGETS image_pub DESTINATION lib/${PROJECT_NAME})
 # The C++ fences of docs/api.md, compiled so a fence cannot name what does not exist. Never
 # run and never installed.
 add_library(capa_doc_examples STATIC src/doc_api.cpp)
-target_link_libraries(capa_doc_examples capa_ros::capa_ros rclcpp::rclcpp)
+target_link_libraries(capa_doc_examples capa_ros::capa_ros rclcpp::rclcpp ${sensor_msgs_TARGETS})
 target_compile_options(capa_doc_examples PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 install(DIRECTORY config DESTINATION share/${PROJECT_NAME})

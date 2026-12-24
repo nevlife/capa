@@ -1,11 +1,16 @@
 // Components the container test loads. The groups are never named to capa: the chain file picks
-// them by the default group and by what they hold.
+// them by the default group and by what they hold. This library has its own copy of capa_core, as a
+// user's component has.
+#include "capa/spec.hpp"
+
 #include <flux/subscription.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 
 #include <std_msgs/msg/u_int64.hpp>
 
+#include <chrono>
+#include <cstdint>
 #include <string>
 
 namespace capa_ros_test
@@ -21,7 +26,15 @@ public:
     traj_group_(create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
     map_group_(create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
     frames_group_(create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
-    odom_(subscribe("/capa_ct/odom", nullptr)),
+    ran_at_(create_publisher<std_msgs::msg::UInt64>("/capa_ct/ran_at", 10)),
+    odom_(create_subscription<std_msgs::msg::UInt64>(
+      "/capa_ct/odom", 10,
+      [this](const std_msgs::msg::UInt64 & age_ms) {
+        const capa::DeadlineScope scope{std::chrono::milliseconds(age_ms.data)};
+        std_msgs::msg::UInt64 priority;
+        priority.data = static_cast<std::uint64_t>(capa::current().priority);
+        ran_at_->publish(priority);
+      })),
     traj_(subscribe("/capa_ct/traj", traj_group_)),
     map_(subscribe("/capa_ct/map", map_group_)),
     frames_(*this, "/capa_ct/frames", flux::QoS{}, [](const flux::Frame &) {}, {})
@@ -42,6 +55,7 @@ private:
   rclcpp::CallbackGroup::SharedPtr traj_group_;
   rclcpp::CallbackGroup::SharedPtr map_group_;
   rclcpp::CallbackGroup::SharedPtr frames_group_;
+  rclcpp::Publisher<std_msgs::msg::UInt64>::SharedPtr ran_at_;
   rclcpp::Subscription<std_msgs::msg::UInt64>::SharedPtr odom_;
   rclcpp::Subscription<std_msgs::msg::UInt64>::SharedPtr traj_;
   rclcpp::Subscription<std_msgs::msg::UInt64>::SharedPtr map_;

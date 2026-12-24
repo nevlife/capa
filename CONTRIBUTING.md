@@ -78,6 +78,9 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | X-028 | match의 arg는 cmdline 원소 하나와 정확히 같아야 한다 | `Spec.AMatchNamesAnInterruptOrAProcessAndThread` | `test_a_match_names_a_process_by_one_argument` |
 | X-029 | 권한이 없으면 bind는 capad에 요청하고 최대 5 s 기다린다. capad가 적용하지 않으면 거절한다 | `Bind.WithoutPermissionTheThreadAsksCapadAndIsRefusedWithoutAnAnswer` | `test_bind_without_permission_asks_capad_and_is_refused_without_an_answer` |
 | X-030 | 체인은 맨 위 `capa` 아래 `chains`에서 읽고, 맨 위 `orma`는 읽지 않고 건너뛴다. 맨 위가 `chains`인 v2 파일은 옮기라는 오류로 거절한다 | `Spec.ChainsSitUnderCapaBesideOrmasRules` | `test_chains_sit_under_capa_beside_ormas_rules` |
+| X-031 | DeadlineScope 안에서 스레드는 마감까지 남은 시간에 따른 우선순위로 실행되고, 끝나면 stage의 우선순위로 돌아온다 | `Deadline.AScopeRunsTheThreadByTheTimeLeft` | `test_a_deadline_scope_runs_the_thread_by_the_time_left` |
+| X-032 | 마감이 있는 stage가 적용되지 않은 스레드에서 DeadlineScope는 아무것도 하지 않는다 | `Deadline.AScopeDoesNothingWithoutAStageThatHasADeadline` | `test_a_deadline_scope_does_nothing_on_an_unbound_thread` |
+| X-033 | 프레임의 순서를 정할 수 없는 deadline_ms 선언은 파일을 읽을 때 거절한다 | `Deadline.TheFileRefusesWhatWouldNotOrderFrames` | `test_the_file_refuses_a_deadline_that_would_not_order_frames` |
 
 ### 2. 의도한 차이
 

@@ -11,11 +11,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <future>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // The chain declaration file. Every rule here exists because a node declaring
@@ -1316,4 +1320,327 @@ TEST(Spec, AKeyThatIsNoStringIsAnErrorRatherThanAnException)
 {
   SpecFile f("[a, b]: 1\ncapa: {chains: {}}\n");
   EXPECT_EQ(kind_of(capa::Spec::load(f.path())), capa::ErrorKind::Failed);
+}
+
+namespace
+{
+// Chains `a` (40 ms) and `b` (100 ms) of one stage each on `cpus`, both at priority 20.
+auto deadline_spec(const std::string & cpus) -> std::string
+{
+  std::string out = "capa:\n  chains:\n";
+  for (const auto & [name, ms] : {std::pair<std::string, int>{"a", 40}, {"b", 100}}) {
+    out += "    " + name + ":\n      target: soft\n      deadline_ms: " + std::to_string(ms) +
+           "\n      stages:\n        - {node: /" + name + ", policy: fifo, priority: 20" + cpus +
+           "}\n";
+  }
+  return out;
+}
+
+auto deadline_error(const std::string & chain, const std::string & stages) -> std::string
+{
+  return load_error("capa:\n  chains:\n    c:\n" + chain + "      stages:\n" + stages);
+}
+}  // namespace
+
+TEST(Deadline, AStepIsATenthOfTheLongestDeadlineOnTheCpusShared)
+{
+  SpecFile f(deadline_spec(", cpus: [2]") + R"(    far:
+      target: soft
+      deadline_ms: 500
+      stages:
+        - {node: /far, policy: fifo, priority: 20, cpus: [3]}
+        - {name: lidar_irq, kind: release, policy: fifo, priority: 60, cpus: [3]}
+        - {node: /log, policy: other}
+)");
+  const auto spec = must(capa::Spec::load(f.path()));
+  const auto of = [&](const char * node) {
+    const capa::Stage * s = spec.find(node);
+    return std::pair(s->deadline.count(), s->deadline_step);
+  };
+  using std::chrono::milliseconds;
+  EXPECT_EQ(
+    of("/a"), std::pair(milliseconds(40).count(), std::chrono::nanoseconds(milliseconds(10))));
+  EXPECT_EQ(
+    of("/b"), std::pair(milliseconds(100).count(), std::chrono::nanoseconds(milliseconds(10))));
+  EXPECT_EQ(
+    of("/far"), std::pair(milliseconds(500).count(), std::chrono::nanoseconds(milliseconds(50))));
+  EXPECT_EQ(of("/log").first, 0) << "it has no priority to move";
+  EXPECT_EQ(of("lidar_irq").first, 0) << "a release thread stays above all it feeds";
+}
+
+// /mid meets /a on one cpu and /b on the other, so all three compare levels.
+TEST(Deadline, AStepReachesStagesThatMeetThroughAThird)
+{
+  SpecFile f(R"(
+capa:
+  chains:
+    a:
+      target: soft
+      deadline_ms: 40
+      stages: [{node: /a, policy: fifo, priority: 20, cpus: [1]}]
+    mid:
+      target: soft
+      deadline_ms: 50
+      stages: [{node: /mid, policy: fifo, priority: 20, cpus: [1, 2]}]
+    b:
+      target: soft
+      deadline_ms: 100
+      stages: [{node: /b, policy: fifo, priority: 20, cpus: [2]}]
+)");
+  const auto spec = must(capa::Spec::load(f.path()));
+  for (const char * node : {"/a", "/mid", "/b"}) {
+    EXPECT_EQ(spec.find(node)->deadline_step, std::chrono::milliseconds(10)) << node;
+  }
+}
+
+TEST(Deadline, AStageOnTwoChainsTakesTheShorterOne)
+{
+  SpecFile f(R"(
+capa:
+  chains:
+    long:
+      target: soft
+      deadline_ms: 100
+      stages: [{node: /cam, policy: fifo, priority: 20}]
+    short:
+      target: soft
+      deadline_ms: 40
+      stages: [{node: /cam, policy: fifo, priority: 20}]
+    longer:
+      target: soft
+      deadline_ms: 80
+      stages: [{node: /cam, policy: fifo, priority: 20}]
+    none:
+      target: soft
+      stages: [{node: /cam, policy: fifo, priority: 20}]
+)");
+  EXPECT_EQ(must(capa::Spec::load(f.path())).find("/cam")->deadline, std::chrono::milliseconds(40));
+}
+
+TEST(Deadline, TheFileRefusesWhatWouldNotOrderFrames)
+{
+  const std::string soft = "      target: soft\n      deadline_ms: 50\n";
+  const std::string one = "        - {node: /a, policy: fifo, priority: 20, cpus: [2]}\n";
+  const auto refused = [&](
+                         const std::string & chain, const std::string & stages, const char * why) {
+    const std::string err = deadline_error(chain, stages);
+    EXPECT_NE(err.find(why), std::string::npos) << err;
+  };
+  EXPECT_EQ(deadline_error(soft, one), "<loaded>");
+  refused("      target: soft\n      deadline_ms: 0\n", one, "more than 0");
+  refused("      target: hard\n      deadline_ms: 50\n", one, "declare the chain soft");
+  refused(soft, "        - {node: /a, policy: rr, priority: 20}\n", "Use fifo");
+  refused(soft, "        - {node: /a, policy: fifo, priority: 4}\n", "give it 5 or more");
+  refused(soft, "        - {node: /a, policy: other}\n", "no worker");
+  refused(
+    soft, "        - {node: /a, policy: fifo, priority: 20, children: inherit}\n",
+    "children: inherit");
+  // Two priorities would order them before their deadlines do; apart they never meet.
+  refused(
+    soft, one + "        - {node: /b, policy: fifo, priority: 21, cpus: [2]}\n", "same priority");
+  EXPECT_EQ(
+    deadline_error(soft, one + "        - {node: /b, policy: fifo, priority: 21, cpus: [3]}\n"),
+    "<loaded>");
+}
+
+// The other rules hold for every priority a stage may take, not only its own.
+TEST(Deadline, TheOrderRulesCountTheLowestPriority)
+{
+  const auto err = [](int critical) {
+    return load_error(
+      "capa:\n  chains:\n    high:\n      target: soft\n      criticality: 1\n"
+      "      deadline_ms: 50\n      stages: [{node: /h, policy: fifo, priority: " +
+      std::to_string(critical) +
+      "}]\n    low:\n      target: soft\n      deadline_ms: 80\n"
+      "      stages: [{node: /l, policy: fifo, priority: 20}]\n");
+  };
+  EXPECT_NE(err(24).find("/h (20 to 24)"), std::string::npos) << err(24);
+  EXPECT_EQ(err(25), "<loaded>");
+
+  // An external upstream stage at 18 would preempt the worker at 16 to 20.
+  const std::string flow = deadline_error(
+    "      target: soft\n      deadline_ms: 50\n",
+    "        - {name: driver, external: true, expect_priority: 18}\n"
+    "        - {node: /a, policy: fifo, priority: 20}\n");
+  EXPECT_NE(flow.find("runs above /a (16 to 20)"), std::string::npos) << flow;
+}
+
+TEST(Deadline, AScopeRunsTheThreadByTheTimeLeft)
+{
+  using namespace std::chrono_literals;
+  SpecFile f(deadline_spec(""));
+  SpecEnv env(f.path());
+  const auto spec = must(capa::Spec::load(f.path()));
+  if (
+    must(capa::preflight(spec.find("/a")->opts)).find("policy-permission")->verdict !=
+    capa::Verdict::Ok) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  std::vector<int> at;
+  std::vector<std::optional<std::chrono::nanoseconds>> left;
+  const auto run = [&](std::chrono::nanoseconds age) {
+    const capa::DeadlineScope scope(age);
+    at.push_back(capa::current().priority);
+    left.push_back(scope.left());
+  };
+  std::thread([&] {
+    must(capa::bind("/a"));
+    run(0ms);     // 40 left: four steps of 10
+    run(11ms);    // 29
+    run(35ms);    // 5
+    run(50ms);    // late
+    run(-300ms);  // stamped ahead of this clock
+    {
+      const capa::DeadlineScope outer(15ms);  // 25 left
+      run(50ms);
+      at.push_back(capa::current().priority);
+      const auto rep = capa::verify(*spec.find("/a"), capa::this_tid());
+      EXPECT_EQ(rep.find("observed-priority")->verdict, capa::Verdict::Ok) << rep.to_string();
+      EXPECT_EQ(rep.find("pi-boosted")->verdict, capa::Verdict::Ok) << rep.to_string();
+    }
+    const capa::ThreadState after = capa::current();
+    EXPECT_EQ(after.priority, 20);
+    EXPECT_TRUE(after.reset_on_fork) << "children would start at the stage's priority";
+    must(capa::bind("/b"));
+    run(0ms);   // 100 left
+    run(75ms);  // 25, as many steps below as /a with 25 left
+  }).join();
+  EXPECT_EQ(at, (std::vector<int>{16, 18, 20, 20, 16, 20, 18, 16, 18}));
+  EXPECT_EQ(left[1], 29ms);
+  EXPECT_EQ(left[3], -10ms);
+}
+
+// Two threads on one cpu: `/a` computes a frame when one of `/b` comes. The one with less time left
+// to its deadline ends first, whichever came first. The deadlines are 40 and 100 ms.
+TEST(Deadline, OnOneCpuTheFrameWithLessTimeLeftEndsFirst)
+{
+  using namespace std::chrono_literals;
+  const std::string cpu = std::to_string(capa::current().cpus.back());
+  SpecFile f(deadline_spec(", cpus: [" + cpu + "]"));
+  SpecEnv env(f.path());
+  if (
+    must(capa::preflight(must(capa::Spec::load(f.path())).find("/a")->opts))
+      .find("policy-permission")
+      ->verdict != capa::Verdict::Ok) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  const auto cpu_time = [] {
+    timespec t{};
+    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return std::chrono::seconds(t.tv_sec) + std::chrono::nanoseconds(t.tv_nsec);
+  };
+  // The order the two frames ended in, for frames of these ages.
+  const auto order = [&](std::chrono::milliseconds age_a, std::chrono::milliseconds age_b) {
+    std::mutex m;
+    std::string ended;
+    std::promise<void> a_runs;
+    std::promise<void> b_bound;
+    const auto frame = [&](std::chrono::milliseconds age, char name, std::promise<void> * began) {
+      const capa::DeadlineScope scope(age);
+      if (began != nullptr) {
+        began->set_value();
+      }
+      for (const auto end = cpu_time() + 20ms; cpu_time() < end;) {
+      }
+      const std::lock_guard<std::mutex> lk(m);
+      ended += name;
+    };
+    std::thread b([&] {
+      must(capa::bind("/b"));
+      b_bound.set_value();
+      a_runs.get_future().wait();
+      frame(age_b, 'b', nullptr);
+    });
+    b_bound.get_future().wait();
+    std::thread a([&] {
+      must(capa::bind("/a"));
+      frame(age_a, 'a', &a_runs);
+    });
+    a.join();
+    b.join();
+    return ended;
+  };
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_EQ(order(0ms, 90ms), "ba") << "40 ms against 10: b takes the cpu from a";
+    EXPECT_EQ(order(25ms, 0ms), "ab") << "15 ms against 100: b waits, though it woke higher";
+    EXPECT_EQ(order(5ms, 63ms), "ab") << "35 ms against 37, one level: the first there goes on";
+  }
+}
+
+// verify() reads the thread in steps while it moves between its levels. None of them is a boost.
+TEST(Deadline, VerifyFromOutsideFindsAMovingThreadAsDeclared)
+{
+  using namespace std::chrono_literals;
+  SpecFile f(deadline_spec(""));
+  SpecEnv env(f.path());
+  const auto spec = must(capa::Spec::load(f.path()));
+  if (
+    must(capa::preflight(spec.find("/a")->opts)).find("policy-permission")->verdict !=
+    capa::Verdict::Ok) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  std::atomic<int> tid{0};
+  std::atomic<bool> stop{false};
+  std::thread mover([&] {
+    must(capa::bind("/a"));
+    tid = capa::this_tid();
+    while (!stop) {
+      {
+        const capa::DeadlineScope scope(0ms);
+        std::this_thread::sleep_for(30us);
+      }
+      std::this_thread::sleep_for(30us);
+    }
+  });
+  while (tid == 0) {
+    std::this_thread::sleep_for(1ms);
+  }
+  for (int i = 0; i < 2000; ++i) {
+    const auto rep = capa::verify(*spec.find("/a"), tid);
+    for (const char * id : {"observed-priority", "pi-boosted"}) {
+      if (rep.find(id)->verdict != capa::Verdict::Ok) {
+        ADD_FAILURE() << rep.to_string();
+        i = 2000;
+      }
+    }
+  }
+  stop = true;
+  mover.join();
+}
+
+TEST(Deadline, AScopeDoesNothingWithoutAStageThatHasADeadline)
+{
+  using namespace std::chrono_literals;
+  SpecFile f(pin_spec(capa::current().cpus.back()));
+  SpecEnv env(f.path());
+  std::thread([] {
+    const auto before = capa::current();
+    {
+      const capa::DeadlineScope unbound(0ms);
+      EXPECT_FALSE(unbound.left());
+      EXPECT_EQ(capa::current().policy, before.policy);
+    }
+    must(capa::bind("/bind_node", "work"));
+    const capa::DeadlineScope scope(0ms);
+    EXPECT_FALSE(scope.left());
+    EXPECT_EQ(capa::current().priority, before.priority);
+  }).join();
+}
+
+// capad could set the thread once, but not after every frame.
+TEST(Deadline, WithoutPermissionItIsRefusedAndCapadIsNotAsked)
+{
+  SpecFile f(deadline_spec(""));
+  SpecEnv env(f.path());
+  const auto spec = must(capa::Spec::load(f.path()));
+  if (
+    must(capa::preflight(spec.find("/a")->opts)).find("policy-permission")->verdict ==
+    capa::Verdict::Ok) {
+    GTEST_SKIP() << "capa-cap:no-rtprio this thread may set SCHED_FIFO itself";
+  }
+  std::thread([] {
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(kind_of(capa::bind("/a")), capa::ErrorKind::Failed);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(4));
+  }).join();
 }
