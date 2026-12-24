@@ -7,15 +7,21 @@
 #include <flux/channel.hpp>
 #include <rclcpp/node.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <functional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 // Each call is the capa_core function of the same name, run by the child serving `group` before
 // its first callback. `Executor` is a flux::PartitionedExecutor. A refusal on that child stops
-// spin() with an exception, which is how flux hears of a hook that failed.
+// spin() with an exception, which is how flux hears of a hook that failed. A stage with a deadline
+// also gets the group's callback hook: each flux callback runs in a DeadlineScope by its frames'
+// oldest header stamp.
 
 namespace capa::flux
 {
@@ -35,13 +41,34 @@ auto stage_group(
 auto declared_groups(const Spec & spec, rclcpp::node_interfaces::NodeBaseInterface & node)
   -> Result<std::vector<std::pair<rclcpp::CallbackGroup::SharedPtr, const Stage *>>>;
 
-// Registers `hook` for `group`. flux refuses a group that already has one by throwing.
-template <class Executor, class Hook>
-auto on_start(Executor & ex, const rclcpp::CallbackGroup::SharedPtr & group, Hook && hook)
-  -> Result<void>
+// flux::CallbackHook, spelled out: a flux without it then fails at the static_assert below.
+using CallbackHook =
+  std::function<void(const ::flux::Frame *, std::size_t, const std::function<void()> &)>;
+
+template <class Executor, class = void>
+struct TakesCallbackHook : std::false_type
+{
+};
+template <class Executor>
+struct TakesCallbackHook<
+  Executor,
+  std::void_t<decltype(std::declval<Executor &>().on_callback(
+    std::declval<const rclcpp::CallbackGroup::SharedPtr &>(), std::declval<CallbackHook>()))>>
+: std::true_type
+{
+};
+
+// Opens a StampScope by the oldest stamp of the frames on `clock`, then runs the callback. The
+// first callback of the stage without one is logged on `logger`.
+auto deadline_hook(rclcpp::Clock::SharedPtr clock, rclcpp::Logger logger, const Stage & stage)
+  -> CallbackHook;
+
+// flux refuses by throwing: a hook the group already has, or a call while spinning.
+template <class F>
+auto refused(F && f) -> Result<void>
 {
   try {
-    ex.on_thread_start(group, std::forward<Hook>(hook));
+    std::forward<F>(f)();
   } catch (const ::flux::Error & e) {
     const bool caller = e.status() == ::flux::Status::InvalidArgument;
     return Error{caller ? ErrorKind::InvalidArgument : ErrorKind::Failed, e.what()};
@@ -51,6 +78,29 @@ auto on_start(Executor & ex, const rclcpp::CallbackGroup::SharedPtr & group, Hoo
     return Error{ErrorKind::Failed, e.what()};
   }
   return {};
+}
+
+// Registers `hook` for `group`.
+template <class Executor, class Hook>
+auto on_start(Executor & ex, const rclcpp::CallbackGroup::SharedPtr & group, Hook && hook)
+  -> Result<void>
+{
+  return refused([&] { ex.on_thread_start(group, std::forward<Hook>(hook)); });
+}
+
+// The group's callback hook, for a stage with a deadline; nothing for one without.
+template <class Executor>
+auto on_callback(
+  Executor & ex, const rclcpp::CallbackGroup::SharedPtr & group, const Stage & stage,
+  rclcpp::Clock::SharedPtr clock, const rclcpp::Logger & logger) -> Result<void>
+{
+  static_assert(
+    TakesCallbackHook<Executor>::value,
+    "capa::flux needs an executor with on_callback(group, hook): build against a newer flux");
+  if (stage.deadline.count() == 0) {
+    return {};
+  }
+  return refused([&] { ex.on_callback(group, deadline_hook(std::move(clock), logger, stage)); });
 }
 
 }  // namespace detail
@@ -95,8 +145,12 @@ auto apply_checked(
   if (!owned) {
     return owned.error();
   }
-  return detail::on_start(
-    ex, *owned, [stage] { capa::detail::unwrap(capa::apply_checked(stage)); });
+  auto started =
+    detail::on_start(ex, *owned, [stage] { capa::detail::unwrap(capa::apply_checked(stage)); });
+  if (!started) {
+    return started;
+  }
+  return detail::on_callback(ex, *owned, stage, node.get_clock(), node.get_logger());
 }
 
 // The stage is looked up here, so a typo is an error now rather than at spin().
@@ -121,9 +175,12 @@ auto bind(
 
 // bind() for every group of `node` that Spec::declared() resolves, for a container that loads
 // nodes it knows nothing about: one call per node, before spin(). Groups created later are not
-// seen, and a stage named by label alone is left to bind().
+// seen, and a stage named by label alone is left to bind(). A deadline's age is read on `clock`,
+// the node's under simulated time; null: the system clock.
 template <class Executor>
-auto bind_declared(Executor & ex, rclcpp::node_interfaces::NodeBaseInterface & node) -> Result<void>
+auto bind_declared(
+  Executor & ex, rclcpp::node_interfaces::NodeBaseInterface & node,
+  rclcpp::Clock::SharedPtr clock = nullptr) -> Result<void>
 {
   const auto spec = Spec::load();
   if (!spec) {
@@ -136,15 +193,26 @@ auto bind_declared(Executor & ex, rclcpp::node_interfaces::NodeBaseInterface & n
   if (!groups) {
     return groups.error();
   }
+  if (!clock) {
+    clock = std::make_shared<rclcpp::Clock>(RCL_SYSTEM_TIME);
+  }
+  const rclcpp::Logger logger = rclcpp::get_node_logger(node.get_rcl_node_handle());
   for (const auto & [group, stage] : *groups) {
     auto added =
       detail::on_start(ex, group, [st = *stage] { capa::detail::unwrap(capa::apply_checked(st)); });
     if (!added) {
       return added;
     }
+    if (auto hooked = detail::on_callback(ex, group, *stage, clock, logger); !hooked) {
+      return hooked;
+    }
   }
   return {};
 }
+
+// The flux callbacks of the stage's group that ran at its own priority because no frame had a
+// header stamp, from any thread.
+auto unstamped(const Stage & stage) -> std::uint64_t;
 
 }  // namespace capa::flux
 

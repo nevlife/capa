@@ -22,6 +22,11 @@ protected:
   void on_node_added(const NodeBase::SharedPtr & node) override;
   void on_thread_start(
     const NodeBase::SharedPtr & node, const rclcpp::CallbackGroup::SharedPtr & group) override;
+  // A stage with a deadline runs each flux callback by its frames' stamp, read on this manager's
+  // clock: a component's own clock is not reachable from its node base.
+  auto callback_hook(
+    const NodeBase::SharedPtr & node,
+    const rclcpp::CallbackGroup::SharedPtr & group) -> ::flux::CallbackHook override;
 
 private:
   Spec spec_;

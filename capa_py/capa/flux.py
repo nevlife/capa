@@ -1,15 +1,46 @@
 """The capa functions of the same name, run by the PartitionedExecutor child serving the unit.
 
 `ex` is a flux.PartitionedExecutor. A flux Python group does not know its node, so whether
-`group` belongs to `node` is not checked."""
+`group` belongs to `node` is not checked. A stage with a deadline also gets the group's callback
+hook: each flux callback runs in a DeadlineScope by its frames' oldest header stamp."""
 
-from ._capa import GroupContent, Options, Spec, Stage, Strictness, apply_checked as _apply_checked
+import datetime
 
-__all__ = ["apply_checked", "bind", "bind_declared", "content", "declared"]
+from ._capa import GroupContent, Options, Spec, Stage, Strictness
+from ._capa import StampScope as _StampScope
+from ._capa import apply_checked as _apply_checked
+from ._capa import unstamped as _unstamped
+
+__all__ = ["apply_checked", "bind", "bind_declared", "content", "declared", "unstamped"]
 
 
 def _unit(node, group):
     return node if group is None else group
+
+
+def _deadline_hook(node, stage):
+    """As capa::flux::detail::deadline_hook, on the node's clock."""
+    clock = node.get_clock()
+    logger = node.get_logger()
+    name = stage.name or stage.node + (f"/{stage.group}" if stage.group else "")
+
+    def hook(frames, run):
+        stamps = [s for f in frames if f is not None and (s := f.stamp_ns()) is not None]
+        with _StampScope(min(stamps, default=None), clock.now().nanoseconds) as scope:
+            if scope.first_unstamped:
+                logger.warning(
+                    f"capa: stage {name}: a flux callback's frames carry no header stamp, so it "
+                    "runs at the stage's own priority; capa.flux.unstamped() counts such callbacks"
+                )
+            run()
+
+    return hook
+
+
+def unstamped(stage):
+    """The flux callbacks of the stage's group that ran at its own priority because no frame had
+    a header stamp, from any thread."""
+    return _unstamped(stage)
 
 
 def bind(ex, node, group, label=""):
@@ -37,7 +68,14 @@ def apply_checked(ex, node, group, what, strict=Strictness.Soft, control_priorit
                 "capa: an empty label names the node's default unit (group=None), and a label "
                 "names a group"
             )
+        if not hasattr(ex, "on_callback"):
+            raise TypeError(
+                "capa: capa.flux needs an executor with on_callback(group, hook): update flux"
+            )
         ex.on_thread_start(_unit(node, group), lambda: _apply_checked(what))
+        # The node unit runs rclpy callbacks only, which have no frame.
+        if group is not None and what.deadline > datetime.timedelta(0):
+            ex.on_callback(group, _deadline_hook(node, what))
         return
     if not isinstance(what, Options):
         raise TypeError("capa: apply_checked takes Options or a Stage")

@@ -60,6 +60,21 @@ void ComponentManager::on_thread_start(
     get_logger(), "capa: stage %s bound to thread %d%s", name.c_str(), this_tid(), warned.c_str());
 }
 
+auto ComponentManager::callback_hook(
+  const NodeBase::SharedPtr & node,
+  const rclcpp::CallbackGroup::SharedPtr & group) -> ::flux::CallbackHook
+{
+  if (spec_.empty()) {
+    return {};
+  }
+  const Stage * stage = detail::unwrap(flux::declared(spec_, *node, group));
+  if (stage == nullptr || stage->deadline.count() == 0) {
+    return {};
+  }
+  return flux::detail::deadline_hook(
+    get_clock(), rclcpp::get_node_logger(node->get_rcl_node_handle()), *stage);
+}
+
 auto unbound_stages(const Spec & spec, rclcpp::node_interfaces::NodeBaseInterface & node)
   -> std::vector<std::string>
 {

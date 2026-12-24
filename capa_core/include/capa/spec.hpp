@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <future>
 #include <optional>
 #include <string>
@@ -165,6 +166,34 @@ private:
   int outer_ = 0;
   std::optional<std::chrono::nanoseconds> left_;
 };
+
+namespace detail
+{
+// The DeadlineScope capa::flux opens around each flux callback of a stage with a deadline.
+// `stamp_ns` is the oldest header stamp among the callback's frames, on the clock that read
+// `now_ns`; one ahead of now is age 0. Without a stamp it opens none, so the callback runs at the
+// stage's own priority, and counts the callback for the thread's stage (unstamped()).
+class StampScope
+{
+public:
+  StampScope(std::optional<std::uint64_t> stamp_ns, std::int64_t now_ns) noexcept;
+  StampScope(const StampScope &) = delete;
+  auto operator=(const StampScope &) -> StampScope & = delete;
+  StampScope(StampScope &&) = delete;
+  auto operator=(StampScope &&) -> StampScope & = delete;
+  ~StampScope() = default;
+
+  // The stage's first callback without a stamp: the caller logs it, once.
+  [[nodiscard]] auto first_unstamped() const noexcept -> bool { return first_; }
+
+private:
+  std::optional<DeadlineScope> scope_;
+  bool first_ = false;
+};
+
+// The callbacks a StampScope ran at the stage's own priority for want of a stamp, from any thread.
+auto unstamped(const Stage & stage) -> std::uint64_t;
+}  // namespace detail
 
 template <class F>
 auto spawn(const std::string & target, const std::string & group, F && fn) -> Result<std::thread>

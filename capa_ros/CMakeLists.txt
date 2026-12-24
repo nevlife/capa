@@ -57,20 +57,25 @@ if(BUILD_TESTING)
   find_package(rclcpp_components REQUIRED)
   find_package(std_msgs REQUIRED)
   file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run)
+  find_package(flux_std_adapters REQUIRED)
   ament_add_gtest(test_capa_ros test/test_schedule.cpp test/test_chain.cpp
+    test/test_deadline_hook.cpp
     ENV CAPA_RUN_DIR=${CMAKE_CURRENT_BINARY_DIR}/run)
   if(TARGET test_capa_ros)
     target_link_libraries(test_capa_ros capa_ros rclcpp::rclcpp ${std_msgs_TARGETS})
+    target_include_directories(test_capa_ros PRIVATE ${flux_std_adapters_INCLUDE_DIRS})
   endif()
 
   add_library(capa_ros_test_components SHARED test/components.cpp)
   target_link_libraries(capa_ros_test_components capa_core::capa_core
     flux_cpp::flux_cpp rclcpp::rclcpp rclcpp_components::component ${std_msgs_TARGETS})
+  target_include_directories(capa_ros_test_components PRIVATE ${flux_std_adapters_INCLUDE_DIRS})
   ament_add_gtest(test_component_container test/test_component_container.cpp TIMEOUT 120
     ENV CAPA_RUN_DIR=${CMAKE_CURRENT_BINARY_DIR}/run)
   if(TARGET test_component_container)
     target_link_libraries(test_component_container capa_component_manager
       class_loader::class_loader ${composition_interfaces_TARGETS} ${std_msgs_TARGETS})
+    target_include_directories(test_component_container PRIVATE ${flux_std_adapters_INCLUDE_DIRS})
     target_compile_definitions(test_component_container PRIVATE
       CAPA_TEST_COMPONENTS="$<TARGET_FILE:capa_ros_test_components>")
     add_dependencies(test_component_container capa_ros_test_components)

@@ -4,8 +4,10 @@
 
 #include <class_loader/class_loader_core.hpp>
 #include <composition_interfaces/srv/load_node.hpp>
+#include <flux/publisher.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include "sensor_msgs/flux/imu.hpp"
 #include <std_msgs/msg/u_int64.hpp>
 
 #include <gtest/gtest.h>
@@ -221,6 +223,43 @@ protected:
                                                                                       : -1;
   }
 
+  // What priority the planner's flux callback ran at for a frame stamped this long ago on the
+  // container's clock; -1 without an answer.
+  auto imu_ran_at(std::chrono::milliseconds age) -> int
+  {
+    using sensor_msgs::flux_msg::Imu;
+    using std_msgs::msg::UInt64;
+    std::promise<int> got;
+    const auto sub = client_->create_subscription<UInt64>(
+      "/capa_ct/imu_at", 10,
+      [&](const UInt64 & priority) { got.set_value(static_cast<int>(priority.data)); });
+    if (!eventually([&] { return sub->get_publisher_count() > 0; })) {
+      return -1;
+    }
+    flux::PublisherOptions o;
+    o.slot_size = 4096;
+    o.slot_count = 4;
+    flux::Publisher pub(*client_, "/capa_ct/imu", o, Imu::kFingerprint);
+    // Until the planner's subscription has attached, so the frame's age is not the wait.
+    if (!eventually([&] { return pub.subscriber_count() > 0; })) {
+      return -1;
+    }
+    std::this_thread::sleep_for(100ms);
+    const rclcpp::Time at = client_->now() - rclcpp::Duration(age);
+    auto b = Imu::build__(pub);
+    b.set__header__stamp(
+      static_cast<std::int32_t>(at.nanoseconds() / 1'000'000'000),
+      static_cast<std::uint32_t>(at.nanoseconds() % 1'000'000'000));
+    if (b.commit__() != flux::Published::Ok) {
+      return -1;
+    }
+    auto f = got.get_future();
+    rclcpp::executors::SingleThreadedExecutor ex;
+    ex.add_node(client_);
+    return ex.spin_until_future_complete(f, 10s) == rclcpp::FutureReturnCode::SUCCESS ? f.get()
+                                                                                      : -1;
+  }
+
   [[nodiscard]] auto manager() const -> Manager & { return *manager_; }
   [[nodiscard]] auto done() const -> bool { return done_.load(); }
 
@@ -345,4 +384,25 @@ TEST_F(Container, AComponentsScopeSeesTheStageTheContainerBound)
   ASSERT_TRUE(wait(load_planner())->success);
   EXPECT_EQ(ran_at(0), 16);
   EXPECT_EQ(ran_at(60), 20);
+}
+
+// The component's flux callback opens no scope: the container's hook does, by the frame's stamp.
+TEST_F(Container, AFluxCallbackOfADeadlineStageRunsByItsFramesStamp)
+{
+  capa::Options fifo;
+  fifo.policy = capa::Policy::Fifo;
+  fifo.priority = 20;
+  if (!must(capa::preflight(fifo)).ok()) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  start(
+    "capa:\n  chains:\n"
+    "    c:\n"
+    "      target: soft\n"
+    "      deadline_ms: 50\n"
+    "      stages:\n"
+    "        - {node: /planner, policy: fifo, priority: 20}\n");
+  ASSERT_TRUE(wait(load_planner())->success);
+  EXPECT_EQ(imu_ran_at(0ms), 16);
+  EXPECT_EQ(imu_ran_at(60ms), 20);
 }

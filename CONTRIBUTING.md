@@ -81,6 +81,9 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | X-031 | DeadlineScope 안에서 스레드는 마감까지 남은 시간에 따른 우선순위로 실행되고, 끝나면 stage의 우선순위로 돌아온다 | `Deadline.AScopeRunsTheThreadByTheTimeLeft` | `test_a_deadline_scope_runs_the_thread_by_the_time_left` |
 | X-032 | 마감이 있는 stage가 적용되지 않은 스레드에서 DeadlineScope는 아무것도 하지 않는다 | `Deadline.AScopeDoesNothingWithoutAStageThatHasADeadline` | `test_a_deadline_scope_does_nothing_on_an_unbound_thread` |
 | X-033 | 프레임의 순서를 정할 수 없는 deadline_ms 선언은 파일을 읽을 때 거절한다 | `Deadline.TheFileRefusesWhatWouldNotOrderFrames` | `test_the_file_refuses_a_deadline_that_would_not_order_frames` |
+| X-034 | 마감이 있는 stage에 bind한 그룹의 flux 콜백은 노드 코드 없이 프레임의 header stamp로 연 DeadlineScope 안에서 실행된다 | `DeadlineHook.AFluxCallbackRunsAtThePriorityItsFramesStampGives` | `test_a_flux_callback_runs_at_the_priority_its_frames_stamp_gives` |
+| X-035 | stamp가 있는 프레임이 없는 flux 콜백은 stage의 우선순위로 실행되고 unstamped가 센다 | `DeadlineHook.AFrameWithoutAStampRunsAtTheStagesPriorityAndIsCounted` | `test_a_frame_without_a_stamp_runs_at_the_stages_priority_and_is_counted` |
+| X-036 | Join의 콜백은 입력 중 가장 오래된 stamp로 실행된다 | `DeadlineHook.AJoinRunsByItsOldestStamp` | `test_a_join_runs_by_its_oldest_stamp` |
 
 ### 2. 의도한 차이
 
@@ -93,3 +96,4 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | S-003 | Python에서 group=None은 노드 단위(add_node에 준 노드)를 뜻한다 | - | `test_a_node_child_runs_where_it_was_declared` |
 | S-004 | capa.flux.apply_checked는 Options와 Stage를 함수 하나가 받는다 | - | `test_a_stage_reaches_the_group_child` |
 | S-005 | Python의 flux bind_declared는 노드 단위 하나에 적용하고, 그 스레드에 stage가 둘이면 거절한다 | - | `test_bind_declared_refuses_two_stages_on_the_node_thread` |
+| S-006 | `on_callback`이 없는 executor를 C++는 컴파일하지 않고 Python은 `TypeError`로 거절한다 | - | `test_bind_needs_an_executor_with_on_callback` |

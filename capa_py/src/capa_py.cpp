@@ -43,6 +43,14 @@ struct DeadlineWith
   std::optional<capa::DeadlineScope> scope;
 };
 
+// capa.flux's hook around each flux callback, as capa::flux's.
+struct StampWith
+{
+  std::optional<std::uint64_t> stamp_ns;
+  std::int64_t now_ns = 0;
+  std::optional<capa::detail::StampScope> scope;
+};
+
 }  // namespace
 
 NB_MODULE(_capa, m)  // NOLINT(modernize-use-trailing-return-type): the macro writes the signature
@@ -252,6 +260,30 @@ NB_MODULE(_capa, m)  // NOLINT(modernize-use-trailing-return-type): the macro wr
     .def("left", [](const DeadlineWith & self) {
       return self.scope ? self.scope->left() : std::nullopt;
     });
+  nb::class_<StampWith>(m, "StampScope")
+    .def(
+      "__init__",
+      [](StampWith * self, std::optional<std::uint64_t> stamp_ns, std::int64_t now_ns) {
+        new (self) StampWith{stamp_ns, now_ns, std::nullopt};
+      },
+      "stamp_ns"_a.none(), "now_ns"_a)
+    .def(
+      "__enter__",
+      [](StampWith & self) -> StampWith & {
+        self.scope.emplace(self.stamp_ns, self.now_ns);
+        return self;
+      },
+      nb::rv_policy::reference)
+    .def(
+      "__exit__",
+      [](StampWith & self, const nb::handle &, const nb::handle &, const nb::handle &) {
+        self.scope.reset();
+      },
+      "exc_type"_a.none(), "exc"_a.none(), "traceback"_a.none())
+    .def_prop_ro("first_unstamped", [](const StampWith & self) {
+      return self.scope && self.scope->first_unstamped();
+    });
+  m.def("unstamped", &capa::detail::unstamped, "stage"_a);
   m.def("current", &capa::current);
   m.def("this_tid", &capa::this_tid, "The kernel tid; threading.get_ident() is not this number.");
   m.def("observe", [](int tid) { return unwrap(capa::observe(tid)); }, "tid"_a);

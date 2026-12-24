@@ -11,8 +11,10 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -962,6 +964,15 @@ struct Held
 };
 thread_local Held held;
 
+// Each stage's count for detail::unstamped(). Never erased, so a thread may point at its own.
+auto unstamped_count(const std::string & stage) -> std::atomic<std::uint64_t> &
+{
+  static std::mutex m;
+  static std::map<std::string, std::atomic<std::uint64_t>> by_stage;
+  const std::lock_guard<std::mutex> lock(m);
+  return by_stage[stage];
+}
+
 // What a DeadlineScope on this thread works with; a priority of 0 is none.
 struct Deadline
 {
@@ -969,6 +980,7 @@ struct Deadline
   int level = 0;  // how far below `priority` the thread runs now
   std::chrono::nanoseconds deadline{};
   std::chrono::nanoseconds step{};
+  std::atomic<std::uint64_t> * unstamped = nullptr;
 
   // Keeps the policy and SCHED_RESET_ON_FORK as bind set them.
   void move_to(int to) noexcept
@@ -1165,7 +1177,8 @@ auto apply_checked(const Stage & stage) -> Result<Report>
   Report rep = *std::move(applied);
   by_deadline_here = {};
   if (by_deadline(stage)) {
-    by_deadline_here = {stage.opts.priority, 0, stage.deadline, stage.deadline_step};
+    by_deadline_here = {
+      stage.opts.priority, 0, stage.deadline, stage.deadline_step, &unstamped_count(name)};
   }
   for (auto & f : rep.findings) {
     if (f.id == "priority-order") {
@@ -1208,6 +1221,29 @@ DeadlineScope::~DeadlineScope()
 {
   by_deadline_here.move_to(outer_);
 }
+
+namespace detail
+{
+
+StampScope::StampScope(std::optional<std::uint64_t> stamp_ns, std::int64_t now_ns) noexcept
+{
+  if (stamp_ns) {
+    // A ROS stamp's seconds are an int32, so it fits.
+    const auto stamp = static_cast<std::int64_t>(*stamp_ns);
+    scope_.emplace(std::chrono::nanoseconds(now_ns > stamp ? now_ns - stamp : 0));
+    return;
+  }
+  if (std::atomic<std::uint64_t> * n = by_deadline_here.unstamped) {
+    first_ = n->fetch_add(1, std::memory_order_relaxed) == 0;
+  }
+}
+
+auto unstamped(const Stage & stage) -> std::uint64_t
+{
+  return unstamped_count(stage_name(stage)).load(std::memory_order_relaxed);
+}
+
+}  // namespace detail
 
 auto bindings() -> std::vector<Binding>
 {

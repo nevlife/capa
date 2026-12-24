@@ -7,6 +7,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 
+#include "sensor_msgs/flux/imu.hpp"
 #include <std_msgs/msg/u_int64.hpp>
 
 #include <chrono>
@@ -16,8 +17,8 @@
 namespace capa_ros_test
 {
 
-// odom in the default group, traj and map in groups of their own, and a flux subscription in a
-// fourth group.
+// odom and a flux subscription of stamped frames in the default group, traj and map in groups of
+// their own, and a flux subscription in a fourth group. Neither flux callback calls capa.
 class Planner : public rclcpp::Node
 {
 public:
@@ -37,9 +38,19 @@ public:
       })),
     traj_(subscribe("/capa_ct/traj", traj_group_)),
     map_(subscribe("/capa_ct/map", map_group_)),
-    frames_(*this, "/capa_ct/frames", flux::QoS{}, [](const flux::Frame &) {}, {})
+    frames_(*this, "/capa_ct/frames", flux::QoS{}, [](const flux::Frame &) {}, {}),
+    imu_(
+      *this, "/capa_ct/imu", flux::QoS{},
+      [this](const flux::Frame &) {
+        std_msgs::msg::UInt64 priority;
+        priority.data = static_cast<std::uint64_t>(capa::current().priority);
+        imu_at_->publish(priority);
+      },
+      {}, sensor_msgs::flux_msg::Imu::kFingerprint),
+    imu_at_(create_publisher<std_msgs::msg::UInt64>("/capa_ct/imu_at", 10))
   {
     frames_.add_to_callback_group(*this, frames_group_);
+    imu_.add_to_callback_group(*this);
   }
 
 private:
@@ -60,6 +71,8 @@ private:
   rclcpp::Subscription<std_msgs::msg::UInt64>::SharedPtr traj_;
   rclcpp::Subscription<std_msgs::msg::UInt64>::SharedPtr map_;
   flux::Subscription frames_;
+  flux::Subscription imu_;
+  rclcpp::Publisher<std_msgs::msg::UInt64>::SharedPtr imu_at_;
 };
 
 }  // namespace capa_ros_test

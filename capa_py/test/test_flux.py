@@ -10,6 +10,7 @@ The SCHED_FIFO paths depend on RLIMIT_RTPRIO, so they are asked of the host rath
 import os
 import threading
 import time
+from datetime import timedelta
 
 import numpy as np
 import pytest
@@ -419,3 +420,150 @@ def test_bind_declared_refuses_two_stages_on_the_node_thread(node, tmp_path, mon
     monkeypatch.setenv("CAPA_SPEC", _holds_spec(tmp_path, spare_cpus[0], spare_cpus[0]))
     with pytest.raises(ValueError, match="one ROS thread"):
         capa.flux.bind_declared(flux.PartitionedExecutor(), node)
+
+
+# One chain of 40 ms on one stage: a step is 4 ms, so a fresh frame runs 4 below the stage's 20
+# and one 38 ms old at 20. The callbacks never call capa.
+DEADLINE = (
+    "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 40\n      stages:\n"
+    "        - {node: /flux_rt_test, group: work, policy: fifo, priority: 20}\n"
+)
+
+
+@pytest.fixture
+def deadline_stage(node, tmp_path, monkeypatch):
+    path = tmp_path / "deadline.yaml"
+    path.write_text(DEADLINE)
+    monkeypatch.setenv("CAPA_SPEC", str(path))
+    stage = capa.Spec.load().stage("/flux_rt_test", "work")
+    if capa.preflight(stage.opts).find("policy-permission").verdict != capa.Verdict.Ok:
+        pytest.skip("capa-cap:rtprio no SCHED_FIFO here")
+    return stage
+
+
+@pytest.fixture(scope="module")
+def Imu():  # noqa: N802 the generated class
+    return pytest.importorskip("sensor_msgs_flux.imu").Imu
+
+
+def _stamped(node, pub, Imu, age):  # noqa: N803
+    at = node.get_clock().now().nanoseconds - int(age * 1e9)
+    b = Imu.build__(pub)
+    b.set__header__stamp(at // 10**9, at % 10**9)
+    assert b.commit__() == flux.Published.OK
+
+
+class _Spun:
+    """Spins `ex` until stop(); frames are sent once the subscriptions attached, so their age is
+    not the thread's start."""
+
+    def __init__(self, ex, subs):
+        self.ex = ex
+        self.thread = spin_in_thread(ex)
+        end = time.monotonic() + 5.0
+        while not all(s.attached for s in subs) and time.monotonic() < end:
+            time.sleep(0.001)
+        time.sleep(0.05)
+
+    def stop(self):
+        self.ex.cancel()
+        self.thread.join(timeout=10.0)
+
+
+def _until(done, limit=5.0):
+    end = time.monotonic() + limit
+    while not done() and time.monotonic() < end:
+        time.sleep(0.001)
+    return done()
+
+
+def test_a_flux_callback_runs_at_the_priority_its_frames_stamp_gives(node, deadline_stage, Imu):  # noqa: N803
+    pub = flux.Publisher(
+        node, "/pytest/dl/sub", fingerprint=Imu.FINGERPRINT__, slot_size=4096, slot_count=4
+    )
+    at = []
+
+    def callback(_frame):
+        at.append(capa.current().priority)
+        with capa.DeadlineScope(timedelta(milliseconds=38)):
+            at.append(capa.current().priority)
+        at.append(capa.current().priority)
+
+    sub = flux.Subscription(node, pub.topic_name, callback=callback, fingerprint=Imu.FINGERPRINT__)
+    group = MutuallyExclusiveCallbackGroup()
+    ex = flux.PartitionedExecutor()
+    ex.add(sub, group)
+    capa.flux.bind(ex, node, group, "work")
+    before = capa.flux.unstamped(deadline_stage)
+    spun = _Spun(ex, [sub])
+    try:
+        _stamped(node, pub, Imu, 0)
+        assert _until(lambda: len(at) == 3)
+        _stamped(node, pub, Imu, 0.038)
+        assert _until(lambda: len(at) == 6)
+    finally:
+        spun.stop()
+    assert at == [16, 20, 16, 20, 20, 20]
+    assert capa.flux.unstamped(deadline_stage) == before
+
+
+def test_a_frame_without_a_stamp_runs_at_the_stages_priority_and_is_counted(node, deadline_stage):
+    pub = flux.Publisher(node, "/pytest/dl/bare", slot_size=4096, slot_count=4)
+    at = []
+    sub = flux.Subscription(
+        node, pub.topic_name, callback=lambda _f: at.append(capa.current().priority)
+    )
+    group = MutuallyExclusiveCallbackGroup()
+    ex = flux.PartitionedExecutor()
+    ex.add(sub, group)
+    capa.flux.bind(ex, node, group, "work")
+    before = capa.flux.unstamped(deadline_stage)
+    spun = _Spun(ex, [sub])
+    try:
+        pub.publish(b"x")
+        pub.publish(b"y")
+        assert _until(lambda: len(at) == 2)
+    finally:
+        spun.stop()
+    assert at == [20, 20]
+    assert capa.flux.unstamped(deadline_stage) - before == 2
+
+
+# A fresh frame beside one 38 ms old: the old one decides.
+def test_a_join_runs_by_its_oldest_stamp(node, deadline_stage, Imu):  # noqa: N803
+    pubs = [
+        flux.Publisher(
+            node,
+            f"/pytest/dl/join_{k}",
+            fingerprint=Imu.FINGERPRINT__,
+            slot_size=4096,
+            slot_count=4,
+        )
+        for k in "ab"
+    ]
+    subs = [flux.Subscription(node, p.topic_name, fingerprint=Imu.FINGERPRINT__) for p in pubs]
+    at = []
+    group = MutuallyExclusiveCallbackGroup()
+    ex = flux.PartitionedExecutor()
+    ex.add(flux.Join(subs, lambda _f: at.append(capa.current().priority)), group)
+    capa.flux.bind(ex, node, group, "work")
+    spun = _Spun(ex, subs)
+    try:
+        _stamped(node, pubs[0], Imu, 0)
+        _stamped(node, pubs[1], Imu, 0.038)
+        assert _until(lambda: len(at) == 1)
+        _stamped(node, pubs[0], Imu, 0)
+        _stamped(node, pubs[1], Imu, 0)
+        assert _until(lambda: len(at) == 2)
+    finally:
+        spun.stop()
+    assert at == [20, 16]
+
+
+def test_bind_needs_an_executor_with_on_callback(node, deadline_stage):
+    class OldExecutor:
+        def on_thread_start(self, unit, init):
+            pass
+
+    with pytest.raises(TypeError, match="on_callback"):
+        capa.flux.bind(OldExecutor(), node, MutuallyExclusiveCallbackGroup(), "work")

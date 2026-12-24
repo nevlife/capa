@@ -198,7 +198,7 @@ Linux는 새 스레드에 부모의 정책, 우선순위, CPU를 상속하고, `
 
 ### 마감이 가까운 프레임 먼저
 
-CPU 하나를 여러 체인이 나눠 쓰면, 고정 우선순위에서는 아래 체인의 프레임이 마감 직전이어도 위 체인이 끝날 때까지 기다린다. 체인에 `deadline_ms`를 적고 콜백 안에서 `DeadlineScope`를 열면, 그 콜백은 마감까지 남은 시간에 따라 정해진 우선순위로 실행된다.
+CPU 하나를 여러 체인이 나눠 쓰면, 고정 우선순위에서는 아래 체인의 프레임이 마감 직전이어도 위 체인이 끝날 때까지 기다린다. 체인에 `deadline_ms`를 적으면, 그 체인의 콜백은 `DeadlineScope` 안에서 마감까지 남은 시간에 따라 정해진 우선순위로 실행된다. flux 구독과 `Join`의 콜백은 capa가 scope를 열고, ROS 콜백은 노드가 연다.
 
 ```yaml
 capa:
@@ -215,6 +215,18 @@ capa:
       stages:
         - {node: /surround_view, policy: fifo, priority: 50, cpus: [4]}
 ```
+
+flux 콜백에는 노드 코드가 필요 없다. `capa::flux::bind`, `bind_declared`, stage를 받는 `apply_checked`, `capa_component_container`는 마감이 있는 stage의 그룹에 flux executor의 콜백 훅(`on_callback`)을 등록한다. 훅은 flux 구독, `Join`, flux message_filters 입력의 콜백마다 그 콜백이 받는 프레임의 header stamp 중 가장 오래된 것으로 `age`(시계의 지금 - stamp)를 구하고, 그 `age`로 `DeadlineScope`를 연 채 콜백을 실행한다.
+
+- stamp가 지금보다 뒤면 `age`는 0이다.
+- stamp가 있는 프레임이 하나도 없는 콜백(header가 없는 타입, 음수 stamp)은 scope 없이 stage의 `priority`로 실행된다. 이런 콜백은 `capa::flux::unstamped(stage)`(Python `capa.flux.unstamped(stage)`)가 stage마다 세고, 그룹마다 처음 한 번 노드의 로거로 warn 로그 한 줄을 남긴다.
+- 시계는 `bind`와 `apply_checked`에서 `node`의 시계다. 그래서 `use_sim_time`에서도 맞다. `bind_declared(ex, node, clock)`는 `clock`을 쓰고, 생략하면 시스템 시계다. 컨테이너는 컨테이너 노드의 시계를 쓴다. 컴포넌트의 시계는 노드 base에서 얻을 수 없기 때문이다. `use_sim_time`은 컴포넌트와 컨테이너에 함께 준다.
+- flux message_filters 입력의 콜백은 그 입력이 전달하는 프레임 하나의 stamp로 연다. synchronizer의 콜백은 세트를 완성한 프레임의 scope 안에서 실행된다.
+- 콜백 안에서 `DeadlineScope`를 또 열어도 된다. 안쪽 scope가 끝나면 바깥 scope가 정한 우선순위로 돌아온다.
+- Python의 노드 단위(`group=None`)와 `capa.flux.bind_declared`에는 훅을 등록하지 않는다. 노드 스레드는 rclpy 콜백만 실행하기 때문이다.
+- `on_callback`이 없는 flux의 executor를 넘기면 C++는 컴파일되지 않고(`static_assert`), Python은 `TypeError`다.
+
+ROS 콜백에는 프레임이 없으므로 콜백 안에서 직접 연다.
 
 ```cpp doc:deadline
 void on_image(const sensor_msgs::msg::Image & image)
@@ -237,7 +249,7 @@ void on_image(const sensor_msgs::msg::Image & image)
 - `left()`는 scope를 열 때 마감까지 남은 시간이고, 지났으면 음수다.
 - stage가 적용되어 scope가 동작하는지는 `left()`가 값을 갖는지로 확인한다.
 - 스레드에 `deadline_ms`가 있는 stage가 적용되지 않았으면 scope는 아무것도 하지 않고 `left()`가 비어 있다. `CAPA_SPEC`이 없을 때도 같으므로 노드 코드를 나누지 않아도 된다.
-- scope는 stage를 적용한 스레드에서, 콜백마다 맨 앞에 연다. scope를 열지 않는 콜백은 늘 `priority`로 실행되어 다른 체인보다 앞선다.
+- ROS 콜백은 stage를 적용한 스레드에서, 콜백마다 맨 앞에 scope를 연다. scope를 열지 않는 ROS 콜백은 늘 `priority`로 실행되어 다른 체인보다 앞선다.
 - 콜백이 끝날 때마다 스레드가 스스로 우선순위를 올려야 하므로 `RLIMIT_RTPRIO`가 `priority` 이상이어야 한다. capad에 위임하지 않는다.
 - 효과는 CPU 하나의 사용률이 80%를 넘을 때 나타난다. 그보다 낮으면 고정 우선순위와 차이가 거의 없다.
 - 반드시 지켜야 하는 체인에는 사용하지 않는다. 그런 체인은 `hard`로 두어 CPU를 따로 주거나, `criticality`를 높여 다른 체인보다 늘 앞서게 한다.
@@ -498,7 +510,7 @@ if (st && *st != nullptr) {
 }
 ```
 
-- `bind_declared(ex, node)`는 `node`(`NodeBaseInterface`)의 그룹 중 `Spec::declared`가 stage를 찾은 그룹마다 bind를 등록한다. 로드한 노드마다 `spin()` 전에 한 번 호출한다. 호출 뒤에 생긴 그룹에는 등록하지 않는다. 라벨만 있는 stage는 적용하지 않으며, 그런 stage는 `bind`로 적용한다. `CAPA_SPEC`이 없으면 아무것도 등록하지 않는다.
+- `bind_declared(ex, node, clock = nullptr)`는 `node`(`NodeBaseInterface`)의 그룹 중 `Spec::declared`가 stage를 찾은 그룹마다 bind를 등록한다. `clock`은 마감이 있는 stage의 `age`를 읽는 시계다(3절). 로드한 노드마다 `spin()` 전에 한 번 호출한다. 호출 뒤에 생긴 그룹에는 등록하지 않는다. 라벨만 있는 stage는 적용하지 않으며, 그런 stage는 `bind`로 적용한다. `CAPA_SPEC`이 없으면 아무것도 등록하지 않는다.
 - `declared(spec, node, group)`는 그룹 하나의 stage를 반환하고, 없으면 null이다. 노드의 그룹 전부를 보고 판정하므로 `Spec::declared`와 결과가 같다. `group`이 `node`의 것이 아니면 거절한다. 훅이 없는 executor를 사용하면 그룹의 스레드에서 이 함수를 호출하고, 받은 stage로 `apply_checked`한다. 노드의 그룹 목록 락을 획득하므로 `for_each_callback_group` 안에서 호출하지 않는다.
 - `content(node, group)`는 그룹이 가진 것을 반환한다. rclcpp 구독의 토픽 이름, 서비스 이름, `add_to_callback_group`으로 넣은 flux 구독의 토픽 이름이다. `PartitionedExecutor::add(sub, group)`으로 넣은 flux 구독, flux `message_filters::Subscriber`, agnocast 구독은 여기에 없으므로, 그런 구독을 가진 호출자는 토픽을 더해 `Spec::declared`를 직접 호출한다.
 
@@ -545,6 +557,8 @@ Python은 RT 대상이 아니다. 어떤 우선순위를 적용해도 GIL과 GC 
 | `capa.flux.apply_checked`는 함수 하나가 `Options`와 `Stage`를 모두 받는다 | Python에는 overload가 없다 |
 | `capa.flux.bind_declared(ex, node)`는 노드 단위 하나에 적용하고, 노드의 rclpy 그룹 둘에 stage가 선언되어 있으면 `ValueError`다 | rclpy executor는 노드의 ROS 쪽 그룹을 전부 노드 스레드 하나에서 실행한다 |
 | 컴포넌트 컨테이너(`capa_component_container`)는 C++에만 있다 | rclpy에는 컴포넌트 컨테이너가 없다 |
+| `on_callback`이 없는 executor를 C++는 컴파일하지 않고, Python은 `TypeError`로 거절한다 | Python에는 컴파일 시점이 없다 |
+| Python의 노드 단위와 `capa.flux.bind_declared`는 flux 콜백 훅을 등록하지 않는다 | 노드 스레드는 rclpy 콜백만 실행하고, rclpy 콜백에는 프레임이 없다 |
 
 flux Python 그룹은 라벨로 `bind`한다. flux Python 그룹의 구독은 executor만 알기 때문이다. `capa_py/test/test_surface.py`는 공개 이름이 한쪽에만 있으면 실패한다.
 
@@ -563,7 +577,7 @@ RT stage는 주기적으로 block해야 한다.
 
 ## 9. flux와의 연결
 
-- `capa_ros`와 `capa.flux`는 flux executor의 `on_thread_start` 훅을 등록한다.
+- `capa_ros`와 `capa.flux`는 flux executor의 `on_thread_start` 훅을 등록하고, 마감이 있는 stage에는 `on_callback` 훅도 등록한다. 컨테이너는 `flux::ComponentManager`의 `callback_hook`을 override한다.
 - `capa_ros`는 flux를 링크한다. 그룹이 가진 flux 구독을 읽어야 하고, 컨테이너가 `flux::ComponentManager`의 하위 클래스이기 때문이다.
 - `capa.flux`는 executor를 임의의 객체로 받으므로 flux를 import하지 않는다.
 - flux는 capa를 모르고, `capa_core`는 flux에 의존하지 않는다.
