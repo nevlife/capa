@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1524,6 +1525,43 @@ capa:
   EXPECT_EQ(groups(), want);
 }
 
+// /a and /c share no cpu but meet through /b, so their group runs on two.
+TEST(Deadline, AGroupCountsTheCpusItsStagesPin)
+{
+  SpecFile f(R"(
+capa:
+  chains:
+    a:
+      target: soft
+      deadline_ms: 40
+      stages:
+        - {node: /a, policy: fifo, priority: 20, cpus: [1]}
+        - {node: /b, policy: fifo, priority: 20, cpus: [1, 2]}
+        - {node: /c, policy: fifo, priority: 20, cpus: [2]}
+    d:
+      target: soft
+      deadline_ms: 50
+      stages:
+        - {node: /d, policy: fifo, priority: 20, cpus: [4]}
+        - {node: /e, policy: fifo, priority: 20, cpus: [4]}
+    f:
+      target: soft
+      criticality: 1
+      deadline_ms: 60
+      stages:
+        - {node: /f, policy: fifo, priority: 40}
+        - {node: /log, policy: other}
+)");
+  const auto spec = must(capa::Spec::load(f.path()));
+  std::vector<std::pair<std::string, int>> got;
+  for (const auto & s : spec.stages()) {
+    got.emplace_back(s.node, s.deadline_group_cpus);
+  }
+  const std::vector<std::pair<std::string, int>> want{{"/a", 2}, {"/b", 2}, {"/c", 2},  {"/d", 1},
+                                                      {"/e", 1}, {"/f", 0}, {"/log", 0}};
+  EXPECT_EQ(got, want) << "/f pins no cpu, /log has no group";
+}
+
 TEST(Deadline, AScopeRunsTheThreadByTheTimeLeft)
 {
   using namespace std::chrono_literals;
@@ -1710,8 +1748,51 @@ TEST(Deadline, WithoutTheModuleTheThreadSetsItsOwnLevels)
   }
   const auto [finding, levels] = bound_levels();
   EXPECT_EQ(finding.verdict, capa::Verdict::Info) << finding.detail;
-  EXPECT_EQ(finding.detail, "no " + missing + ": five levels set by the thread itself");
+  EXPECT_EQ(
+    finding.detail, "no " + missing +
+                      ": five levels set by the thread itself; the group may run on any cpu: "
+                      "threads at one level on different cpus are not ordered against each other");
   EXPECT_EQ(levels, (std::vector<int>{16, 20}));
+}
+
+// The finding says how many cpus the group runs on when it is more than one.
+TEST(Deadline, ABindSaysWhenItsGroupRunsOnSeveralCpus)
+{
+  const auto allowed = capa::current().cpus;
+  if (allowed.size() < 2) {
+    GTEST_SKIP() << "needs two cpus";
+  }
+  const std::string one = std::to_string(allowed[0]);
+  const std::string both = one + ", " + std::to_string(allowed[1]);
+  const auto bound = [&](const std::string & b_cpus) {
+    SpecFile f(
+      "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 50\n      stages:\n"
+      "        - {node: /a, policy: fifo, priority: 20, cpus: [" +
+      one + "]}\n        - {node: /b, policy: fifo, priority: 20, cpus: [" + b_cpus + "]}\n");
+    SpecEnv env(f.path());
+    EdfDeviceEnv device(f.path() + ".no_capa_edf");
+    const auto spec = must(capa::Spec::load(f.path()));
+    const capa::Stage & a = *spec.find("/a");
+    if (must(capa::preflight(a.opts)).find("policy-permission")->verdict != capa::Verdict::Ok) {
+      return std::tuple(capa::Finding{}, 0, std::string());
+    }
+    return std::tuple(bound_levels().first, a.deadline_group_cpus, f.path() + ".no_capa_edf");
+  };
+  const auto [on_one, one_count, missing] = bound(one);
+  if (missing.empty()) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  EXPECT_EQ(on_one.verdict, capa::Verdict::Info);
+  EXPECT_EQ(on_one.detail, "no " + missing + ": five levels set by the thread itself");
+  EXPECT_EQ(one_count, 1);
+
+  const auto [on_two, two_count, missing_too] = bound(both);
+  EXPECT_EQ(on_two.verdict, capa::Verdict::Info);
+  EXPECT_EQ(
+    on_two.detail, "no " + missing_too +
+                     ": five levels set by the thread itself; the group runs on 2 cpus: threads "
+                     "at one level on different cpus are not ordered against each other");
+  EXPECT_EQ(two_count, 2);
 }
 
 // A device that opens but refuses REGISTER leaves the thread on its own levels, which is no

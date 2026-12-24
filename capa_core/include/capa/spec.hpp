@@ -79,6 +79,8 @@ struct Stage
   // The capa_edf group: deadline stages of one priority linked by shared cpus, numbered from 0 in
   // file order. -1: none.
   int deadline_group = -1;
+  // The cpus the group's stages pin, counted. 0: no group, or one of them pins none (any cpu).
+  int deadline_group_cpus = 0;
 
   std::string chain;  // which chain declared this, for error messages
 };

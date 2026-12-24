@@ -147,7 +147,7 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 | `declared(node, groups)` | 그룹마다 파일이 선언한 stage 또는 null |
 
 - `declared`는 노드의 콜백 그룹 전부를 `GroupContent`(`is_default`, `subscriptions`, `services`)의 목록으로 받는다. 그룹 없는 stage는 기본 그룹의 것이고, `holds` stage는 그것이 가리키는 구독이나 서비스를 가진 그룹에 속한다. 라벨만 있는 stage, external stage, `match` stage는 찾지 않는다. 한 그룹을 두 stage가 가리키거나, 한 stage가 가리키는 것을 두 그룹이 가지면 추측하지 않고 거절한다.
-- `capa::Stage`는 `match`(`irq`, `process`, `arg`, `thread`, `empty()`를 가진 `Match`), `holds`(`subscription`, `service`, `empty()`를 가진 `Holds`), `children_cpus`, `node`, `group`, `name`, `kind`(`Kind::Worker` 또는 `Kind::Release`), `external`, `expect_priority`, `opts`, `strict`, `deadline`과 `deadline_step`(3절, 없으면 0), `deadline_group`(3절, 없으면 -1), `chain`(처음 선언한 체인)을 담는다.
+- `capa::Stage`는 `match`(`irq`, `process`, `arg`, `thread`, `empty()`를 가진 `Match`), `holds`(`subscription`, `service`, `empty()`를 가진 `Holds`), `children_cpus`, `node`, `group`, `name`, `kind`(`Kind::Worker` 또는 `Kind::Release`), `external`, `expect_priority`, `opts`, `strict`, `deadline`과 `deadline_step`(3절, 없으면 0), `deadline_group`(3절, 없으면 -1), `deadline_group_cpus`(3절, 묶음의 stage가 고정한 CPU의 수. 묶음이 없거나 `cpus`가 없는 stage가 있으면 0), `chain`(처음 선언한 체인)을 담는다.
 
 ## 3. 적용
 
@@ -309,6 +309,8 @@ void on_image(const sensor_msgs::msg::Image & image)
 
 Warn의 detail에는 거절 이유(errno의 설명)가 있다. 마감이 있는 체인은 soft이므로 Warn이 적용을 막지 않는다.
 
+마감 순서는 묶음의 스레드가 CPU 하나에서 실행될 때만 성립한다. 커널은 RT 스레드를 엄격히 낮은 우선순위를 실행하는 CPU로만 옮기므로, CPU가 다르면 우선순위가 같은 스레드 사이에 순서가 없다. 모듈이 없으면 다섯 단계 중 같은 단계의 스레드가, 모듈이 있으면 우선순위 하나를 공유하는 다섯째부터의 job이 여기에 든다. 묶음의 stage가 고정한 CPU의 수는 `Stage::deadline_group_cpus`다. 이 값이 1이 아니면 `deadline-order`의 detail 끝에 `the group runs on N cpus`(`cpus`가 없는 stage가 있으면 `the group may run on any cpu`)와 그 결과가 붙는다. 판정은 바뀌지 않는다. stage 하나로는 묶음에 stage가 몇 개인지 알 수 없기 때문이다. 파일 전체는 `preflight(spec)`의 `deadline-group-cpus`가 묶음마다 stage와 CPU를 보여 준다(4절).
+
 ## 4. 확인
 
 ```cpp doc:check
@@ -395,6 +397,7 @@ capa::Report spent = capa::verify(stage, tid, std::chrono::seconds(1));  // 카�
 | `foreign-rt-thread` | stage마다 Warn: 파일이 선언하지 않은 SCHED_FIFO나 SCHED_RR 스레드가 stage의 CPU에서 stage 이상의 우선순위로 실행 가능하다 |
 | `deadline-task` | Warn: SCHED_DEADLINE 태스크가 stage CPU에서 실행 가능하다 |
 | `nohz-single-task` | Warn: `nohz_full` CPU 하나에 stage가 둘이다 |
+| `deadline-group-cpus` | 묶음마다 Warn 또는 Info: stage가 둘 이상인 마감 묶음이 CPU 여럿에서 실행된다. stage가 여섯 이상이면 Warn이다 |
 | `smt-neighbor` | Warn: hard RT worker 둘이 한 코어의 SMT sibling에 있다 |
 | `llc-handoff` | Info: 체인에서 이웃한 stage의 CPU가 last-level cache를 공유하지 않는다(`cache/index3`, 없으면 cpufreq `related_cpus`) |
 | `taint` | Warn: 커널이 W(경고 발생)나 L(soft lockup)로 tainted다 |
@@ -402,6 +405,7 @@ capa::Report spent = capa::verify(stage, tid, std::chrono::seconds(1));  // 카�
 - `foreign-rt-thread`는 커널 스레드와 인터럽트 스레드도 세고, `migration/N`은 세지 않는다. 선언된 스레드는 stage를 점유한 스레드, `match`가 가리키는 스레드, external stage의 `expect_priority`로 실행되는 스레드, inherit stage의 자식이다.
 - `deadline-task`: DEADLINE 태스크는 모든 FIFO stage보다 우선한다. `sugov:N`은 schedutil governor의 태스크다.
 - `nohz-single-task`: tick은 실행 가능한 태스크가 하나일 때만 멈춘다.
+- `deadline-group-cpus`: 다섯 단계에서는 stage 둘이 같은 단계에 있을 수 있다. 모듈은 앞의 네 job에 우선순위를 하나씩 주므로, job 여섯 개가 함께 실행될 때부터 같은 우선순위에 job이 둘 이상이 된다. stage가 하나인 묶음은 순서를 정할 스레드가 없으므로 보고하지 않는다. 어느 묶음도 해당하지 않으면 Ok다(3절 "커널 모듈 `capa_edf`").
 
 `verify(stage, tid)`는 아무것도 적용하지 않는다. capa가 적용한 뒤에도 `chrt`, systemd, 다른 코드가 스레드의 스케줄을 바꿀 가능성이 있고, `verify`는 그런 변화를 찾는다.
 

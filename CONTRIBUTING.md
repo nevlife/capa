@@ -96,6 +96,9 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | X-046 | 열린 DeadlineScope 안에서 bind와 apply_checked(stage)는 InvalidArgument로 거절한다 | `Deadline.BindingInsideAnOpenScopeIsRefused` | `test_binding_inside_an_open_scope_is_refused` |
 | X-047 | 마감 stage의 flux 콜백 훅이 거절되면 그 그룹의 스레드에 stage를 적용하지 않는다 | `DeadlineHook.ARefusedCallbackHookLeavesTheGroupUnbound` | `test_a_refused_callback_hook_leaves_the_group_unbound` |
 | X-048 | 등록을 거절한 장치에서 마감 stage는 deadline-order Warn을 내고 다섯 단계로 동작하며, deadline_order_fallbacks에 세지 않는다 | `Deadline.ARefusedRegistrationLeavesTheThreadOnItsOwnLevels` | `test_a_refused_registration_leaves_the_thread_on_its_own_levels` |
+| X-049 | 마감 묶음의 stage가 고정한 CPU를 합친 수가 deadline_group_cpus이고, 묶음이 없거나 cpus가 없는 stage가 있으면 0이다 | `Deadline.AGroupCountsTheCpusItsStagesPin` | `test_a_group_counts_the_cpus_its_stages_pin` |
+| X-050 | 묶음이 CPU 하나가 아니면 마감 stage의 bind는 deadline-order의 판정을 바꾸지 않고 detail에 묶음의 CPU 수를 더한다 | `Deadline.ABindSaysWhenItsGroupRunsOnSeveralCpus` | `test_a_bind_says_when_its_group_runs_on_several_cpus` |
+| X-051 | 파일 전체의 preflight는 stage가 둘 이상인 마감 묶음이 CPU 여럿에 걸치면 묶음마다 deadline-group-cpus로 stage와 CPU를 보고한다. stage가 여섯 이상이면 Warn, 아니면 Info다 | `Hosts.ADeadlineGroupOnSeveralCpusIsNamedWithItsStages` | `test_preflight_names_a_deadline_group_on_several_cpus` |
 
 ### 2. 의도한 차이
 

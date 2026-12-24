@@ -645,17 +645,19 @@ auto set_deadline_steps(std::vector<Stage> & stages, const std::vector<int> & cr
 }
 
 // The stages set_deadline_steps links, numbered by component in file order, so every process that
-// loads the file numbers them alike.
+// loads the file numbers them alike, and the cpus each group pins.
 void set_deadline_groups(std::vector<Stage> & stages)
 {
   int next = 0;
   std::vector<std::size_t> todo;
+  std::vector<std::size_t> members;
   for (std::size_t first = 0; first < stages.size(); ++first) {
     if (!by_deadline(stages[first]) || stages[first].deadline_group >= 0) {
       continue;
     }
     stages[first].deadline_group = next;
     todo.assign(1, first);
+    members.assign(1, first);
     while (!todo.empty()) {
       const std::size_t a = todo.back();
       todo.pop_back();
@@ -665,8 +667,22 @@ void set_deadline_groups(std::vector<Stage> & stages)
           share_a_cpu(stages[a], stages[b])) {
           stages[b].deadline_group = next;
           todo.push_back(b);
+          members.push_back(b);
         }
       }
+    }
+    std::vector<std::uint32_t> cpus;
+    bool any = false;
+    for (auto m : members) {
+      any = any || stages[m].opts.cpus.empty();
+      for (auto c : stages[m].opts.cpus) {
+        if (std::find(cpus.begin(), cpus.end(), c) == cpus.end()) {
+          cpus.push_back(c);
+        }
+      }
+    }
+    for (auto m : members) {
+      stages[m].deadline_group_cpus = any ? 0 : static_cast<int>(cpus.size());
     }
     ++next;
   }
@@ -1267,7 +1283,20 @@ auto register_edf(const Stage & stage, Deadline & here) -> Finding
 {
   const char * env = std::getenv("CAPA_EDF_DEVICE");
   const std::string path = env != nullptr && *env != '\0' ? env : "/dev/capa_edf";
-  const std::string own = ": five levels set by the thread itself";
+  // The kernel moves an RT task only to a cpu running something strictly lower, so threads at one
+  // priority on different cpus keep no order between them. The verdict stays: one stage cannot
+  // tell how many share its group, and preflight(spec) judges that.
+  std::string spread;
+  if (stage.deadline_group >= 0 && stage.deadline_group_cpus != 1) {
+    spread = stage.deadline_group_cpus == 0
+               ? "; the group may run on any cpu"
+               : "; the group runs on " + std::to_string(stage.deadline_group_cpus) + " cpus";
+  }
+  const std::string own =
+    ": five levels set by the thread itself" +
+    (spread.empty()
+       ? ""
+       : spread + ": threads at one level on different cpus are not ordered against each other");
   int fd = -1;
   int err = 0;
   {
@@ -1304,7 +1333,13 @@ auto register_edf(const Stage & stage, Deadline & here) -> Finding
     return {"deadline-order", Verdict::Warn, at + ": " + std::strerror(err) + own};
   }
   here.edf = fd;
-  return {"deadline-order", Verdict::Ok, at};
+  if (spread.empty()) {
+    return {"deadline-order", Verdict::Ok, at};
+  }
+  return {
+    "deadline-order", Verdict::Ok,
+    at + spread + ": jobs ranked fifth and later share priority " + std::to_string(top - 4) +
+      " and are in deadline order only among those on one cpu"};
 }
 }  // namespace
 

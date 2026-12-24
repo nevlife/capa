@@ -342,6 +342,68 @@ capa:
     {{"nohz-single-task", Verdict::Warn}});
 }
 
+// A group of one stage has nothing to order, and /d and /e share their one cpu.
+TEST(Hosts, ADeadlineGroupOnSeveralCpusIsNamedWithItsStages)
+{
+  const Host host("x86_rt_root");
+  const auto rep = host.preflight(R"(
+capa:
+  chains:
+    a:
+      target: soft
+      deadline_ms: 40
+      stages:
+        - {node: /a, policy: fifo, priority: 20, cpus: [1]}
+        - {node: /b, policy: fifo, priority: 20, cpus: [1, 2]}
+        - {node: /c, policy: fifo, priority: 20, cpus: [2]}
+    p:
+      target: soft
+      deadline_ms: 50
+      stages:
+        - {node: /p0, policy: fifo, priority: 40, cpus: [3]}
+        - {node: /p1, policy: fifo, priority: 40, cpus: [3]}
+        - {node: /p2, policy: fifo, priority: 40, cpus: [3]}
+        - {node: /p3, policy: fifo, priority: 40, cpus: [3]}
+        - {node: /p4, policy: fifo, priority: 40, cpus: [3]}
+        - {node: /p5, policy: fifo, priority: 40, cpus: [3, 4]}
+    d:
+      target: soft
+      deadline_ms: 60
+      stages:
+        - {node: /d, policy: fifo, priority: 20, cpus: [5]}
+        - {node: /e, policy: fifo, priority: 20, cpus: [5]}
+        - {node: /s, policy: fifo, priority: 20, cpus: [6, 7]}
+)");
+  std::vector<std::pair<Verdict, std::string>> got;
+  for (const auto & f : rep.findings) {
+    if (f.id == "deadline-group-cpus") {
+      got.emplace_back(f.verdict, f.detail);
+    }
+  }
+  const std::vector<std::pair<Verdict, std::string>> want{
+    {Verdict::Info,
+     "deadline group 0 (/a, /b, /c) runs on cpus 1,2: threads at one of the five levels on "
+     "different cpus are not ordered against each other"},
+    {Verdict::Warn,
+     "deadline group 1 (/p0, /p1, /p2, /p3, /p4, /p5) runs on cpus 3,4: threads at one of the "
+     "five levels, and with capa_edf the jobs ranked fifth and later, are not ordered against "
+     "each other on different cpus"}};
+  EXPECT_EQ(got, want);
+
+  expect(
+    host.preflight(R"(
+capa:
+  chains:
+    d:
+      target: soft
+      deadline_ms: 60
+      stages:
+        - {node: /d, policy: fifo, priority: 20, cpus: [5]}
+        - {node: /e, policy: fifo, priority: 20, cpus: [5]}
+)"),
+    {{"deadline-group-cpus", Verdict::Ok}});
+}
+
 TEST(Hosts, SmtSiblingsHoldingTwoHardWorkersAreWarned)
 {
   const Host host("x86_rt_root");

@@ -208,6 +208,9 @@ class Stage:
     def deadline_group(self) -> int: ...
 
     @property
+    def deadline_group_cpus(self) -> int: ...
+
+    @property
     def chain(self) -> str: ...
 
 class StampScope:

@@ -568,7 +568,97 @@ def test_without_the_module_the_thread_sets_its_own_levels(tmp_path, monkeypatch
     t = threading.Thread(target=worker)
     t.start()
     t.join(timeout=5.0)
-    assert got == [(capa.Verdict.Info, f"no {missing}: five levels set by the thread itself"), 16]
+    assert got == [
+        (
+            capa.Verdict.Info,
+            f"no {missing}: five levels set by the thread itself; the group may run on any cpu: "
+            "threads at one level on different cpus are not ordered against each other",
+        ),
+        16,
+    ]
+
+
+def test_a_group_counts_the_cpus_its_stages_pin(tmp_path):
+    path = tmp_path / "groups.yaml"
+    path.write_text(
+        "capa:\n  chains:\n"
+        "    a:\n      target: soft\n      deadline_ms: 40\n      stages:\n"
+        "        - {node: /a, policy: fifo, priority: 20, cpus: [1]}\n"
+        "        - {node: /b, policy: fifo, priority: 20, cpus: [1, 2]}\n"
+        "        - {node: /c, policy: fifo, priority: 20, cpus: [2]}\n"
+        "    d:\n      target: soft\n      deadline_ms: 50\n      stages:\n"
+        "        - {node: /d, policy: fifo, priority: 20, cpus: [4]}\n"
+        "        - {node: /e, policy: fifo, priority: 20, cpus: [4]}\n"
+        "    f:\n      target: soft\n      criticality: 1\n      deadline_ms: 60\n"
+        "      stages:\n"
+        "        - {node: /f, policy: fifo, priority: 40}\n"
+        "        - {node: /log, policy: other}\n"
+    )
+    got = [(s.node, s.deadline_group_cpus) for s in capa.Spec.load(str(path)).stages()]
+    assert got == [("/a", 2), ("/b", 2), ("/c", 2), ("/d", 1), ("/e", 1), ("/f", 0), ("/log", 0)]
+
+
+def test_a_bind_says_when_its_group_runs_on_several_cpus(tmp_path, monkeypatch):
+    allowed = capa.current().cpus
+    if len(allowed) < 2:
+        pytest.skip("needs two cpus")
+    missing = str(tmp_path / "no_capa_edf")
+    monkeypatch.setenv("CAPA_EDF_DEVICE", missing)
+
+    def bound(b_cpus):
+        path = tmp_path / f"deadline{len(b_cpus)}.yaml"
+        path.write_text(
+            "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 50\n"
+            "      stages:\n"
+            f"        - {{node: /a, policy: fifo, priority: 20, cpus: [{allowed[0]}]}}\n"
+            f"        - {{node: /b, policy: fifo, priority: 20, cpus: {b_cpus}}}\n"
+        )
+        monkeypatch.setenv("CAPA_SPEC", str(path))
+        stage = capa.Spec.load().stage("/a")
+        if capa.preflight(stage.opts).find("policy-permission").verdict != capa.Verdict.Ok:
+            pytest.skip("capa-cap:rtprio no SCHED_FIFO here")
+        got = []
+
+        def worker():
+            found = capa.bind("/a").find("deadline-order")
+            got.append((found.verdict, found.detail, stage.deadline_group_cpus))
+
+        t = threading.Thread(target=worker)
+        t.start()
+        t.join(timeout=5.0)
+        return got[0]
+
+    own = f"no {missing}: five levels set by the thread itself"
+    assert bound([allowed[0]]) == (capa.Verdict.Info, own, 1)
+    assert bound(allowed[:2]) == (
+        capa.Verdict.Info,
+        own + "; the group runs on 2 cpus: threads at one level on different cpus are not "
+        "ordered against each other",
+        2,
+    )
+
+
+def test_preflight_names_a_deadline_group_on_several_cpus(tmp_path):
+    path = tmp_path / "groups.yaml"
+    path.write_text(
+        "capa:\n  chains:\n"
+        "    a:\n      target: soft\n      deadline_ms: 40\n      stages:\n"
+        "        - {node: /a, policy: fifo, priority: 20, cpus: [1]}\n"
+        "        - {node: /b, policy: fifo, priority: 20, cpus: [1, 2]}\n"
+        "        - {node: /c, policy: fifo, priority: 20, cpus: [2]}\n"
+        "    d:\n      target: soft\n      deadline_ms: 50\n      stages:\n"
+        "        - {node: /d, policy: fifo, priority: 20, cpus: [4]}\n"
+        "        - {node: /e, policy: fifo, priority: 20, cpus: [4]}\n"
+    )
+    rep = capa.preflight(capa.Spec.load(str(path)))
+    got = [(f.verdict, f.detail) for f in rep.findings if f.id == "deadline-group-cpus"]
+    assert got == [
+        (
+            capa.Verdict.Info,
+            "deadline group 0 (/a, /b, /c) runs on cpus 1,2: threads at one of the five levels "
+            "on different cpus are not ordered against each other",
+        )
+    ]
 
 
 DEADLINE_A = (

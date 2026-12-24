@@ -1421,6 +1421,52 @@ void nohz_single(Report & rep, const Fs & fs, const Spec & spec)
   }
 }
 
+// The kernel moves an RT task only to a cpu running something strictly lower, so threads at one
+// priority on different cpus keep no order between them. The five levels meet that from two
+// stages; capa_edf gives the first four jobs priorities of their own, so from six.
+void deadline_group_cpus(Report & rep, const Spec & spec)
+{
+  std::map<int, std::vector<const Stage *>> groups;
+  for (const auto & s : spec.stages()) {
+    if (s.deadline_group >= 0) {
+      groups[s.deadline_group].push_back(&s);
+    }
+  }
+  bool any = false;
+  for (const auto & [group, members] : groups) {
+    if (members.size() < 2 || members.front()->deadline_group_cpus == 1) {
+      continue;
+    }
+    any = true;
+    Cpus cpus;
+    std::vector<std::string> names;
+    for (const Stage * s : members) {
+      names.push_back(detail::stage_name(*s));
+      for (auto c : s->opts.cpus) {
+        if (!contains(cpus, c)) {
+          cpus.push_back(c);
+        }
+      }
+    }
+    std::sort(cpus.begin(), cpus.end());
+    const bool edf_too = members.size() >= 6;
+    add(
+      rep, "deadline-group-cpus", edf_too ? Verdict::Warn : Verdict::Info,
+      "deadline group " + std::to_string(group) + " (" + list_some(names, 8) + ") " +
+        (members.front()->deadline_group_cpus == 0 ? "may run on any cpu"
+                                                   : "runs on cpus " + join(cpus)) +
+        ": threads at one of the five levels" +
+        (edf_too ? ", and with capa_edf the jobs ranked fifth and later, are not ordered against "
+                   "each other on different cpus"
+                 : " on different cpus are not ordered against each other"));
+  }
+  if (!any) {
+    add(
+      rep, "deadline-group-cpus", Verdict::Ok,
+      "no deadline group of two or more stages runs on more than one cpu");
+  }
+}
+
 void llc(Report & rep, const Fs & fs, const Spec & spec)
 {
   auto domains = [&](const Stage & s) {
@@ -1541,6 +1587,7 @@ auto preflight_spec(const Fs & fs, const Spec & spec) -> Report
   foreign_rt(rep, spec, all);
   deadline(rep, spec, all);
   nohz_single(rep, fs, spec);
+  deadline_group_cpus(rep, spec);
   smt_neighbor(rep, fs, spec);
   llc(rep, fs, spec);
   taint(rep, fs);
