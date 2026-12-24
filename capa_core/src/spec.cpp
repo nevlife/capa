@@ -1,12 +1,15 @@
 #include "capa/spec.hpp"
 
+#include "capa_edf.h"
 #include "host.hpp"
 #include "parse_number.hpp"
 #include "record.hpp"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 #include <yaml-cpp/yaml.h>
 
@@ -59,7 +62,7 @@ auto reject_external(const Stage & stage, const char * caller) -> Result<void>
 auto lowest_priority(const Stage & stage) -> int
 {
   const int own = stage.external ? stage.expect_priority : stage.opts.priority;
-  return own - (stage.deadline.count() > 0 ? kDeadlineLevels - 1 : 0);
+  return own - (stage.deadline.count() > 0 ? kDeadlineBand - 1 : 0);
 }
 
 }  // namespace detail
@@ -550,11 +553,11 @@ auto set_deadlines(std::vector<Stage> & stages, const std::vector<Chain> & chain
           "chain " + chain.name + " has deadline_ms, and " + detail::stage_name(s) +
           " has children: inherit. A child would keep the priority of the moment it was started");
       }
-      if (s.opts.priority < kDeadlineLevels) {
+      if (s.opts.priority < kDeadlineBand) {
         return fail(
-          "chain " + chain.name + " has deadline_ms, which runs " + at(s) + " up to " +
-          std::to_string(kDeadlineLevels - 1) + " below its priority; give it " +
-          std::to_string(kDeadlineLevels) + " or more");
+          "chain " + chain.name + " has deadline_ms, which reserves the " +
+          std::to_string(kDeadlineBand - 1) + " priorities below " + at(s) + "; give it " +
+          std::to_string(kDeadlineBand) + " or more");
       }
       s.deadline = by_deadline(s) ? std::min(s.deadline, chain.deadline) : chain.deadline;
       any = true;
@@ -608,6 +611,34 @@ auto set_deadline_steps(std::vector<Stage> & stages, const std::vector<int> & cr
     stages[i].deadline_step = longest[i] / (2 * kDeadlineLevels);
   }
   return {};
+}
+
+// The stages set_deadline_steps links, numbered by component in file order, so every process that
+// loads the file numbers them alike.
+void set_deadline_groups(std::vector<Stage> & stages)
+{
+  int next = 0;
+  std::vector<std::size_t> todo;
+  for (std::size_t first = 0; first < stages.size(); ++first) {
+    if (!by_deadline(stages[first]) || stages[first].deadline_group >= 0) {
+      continue;
+    }
+    stages[first].deadline_group = next;
+    todo.assign(1, first);
+    while (!todo.empty()) {
+      const std::size_t a = todo.back();
+      todo.pop_back();
+      for (std::size_t b = 0; b < stages.size(); ++b) {
+        if (
+          stages[b].deadline_group < 0 && same_levels(stages[a], stages[b]) &&
+          share_a_cpu(stages[a], stages[b])) {
+          stages[b].deadline_group = next;
+          todo.push_back(b);
+        }
+      }
+    }
+    ++next;
+  }
 }
 
 auto rt_worker(const Stage & s) -> bool
@@ -797,6 +828,7 @@ auto Spec::load(const std::string & path) -> Result<Spec>
   if (auto r = set_deadline_steps(spec.stages_, crit); !r) {
     return r.error();
   }
+  set_deadline_groups(spec.stages_);
   for (const auto & chain : chains) {
     if (auto r = check_flow(spec.stages_, chain); !r) {
       return r.error();
@@ -925,6 +957,9 @@ struct Claims
 {
   std::mutex m;
   std::map<std::string, Hold> by_stage;
+  // The capa_edf device, opened on first use and kept open: the module ties each registration to
+  // the file it came through, and drops them all when that file is released.
+  int edf = -1;
 };
 auto claims() -> Claims &
 {
@@ -945,25 +980,6 @@ auto republish_locked() -> std::string
   return record::publish(record::Writer::Bind, entries);
 }
 
-// The stage this thread holds, released when the thread exits so a respawned thread can take it.
-struct Held
-{
-  std::string name;
-  Held() = default;
-  Held(const Held &) = delete;
-  auto operator=(const Held &) -> Held & = delete;
-  ~Held()
-  {
-    if (name.empty()) {
-      return;
-    }
-    std::lock_guard<std::mutex> lock(claims().m);
-    claims().by_stage.erase(name);
-    republish_locked();
-  }
-};
-thread_local Held held;
-
 // Each stage's count for detail::unstamped(). Never erased, so a thread may point at its own.
 auto unstamped_count(const std::string & stage) -> std::atomic<std::uint64_t> &
 {
@@ -973,6 +989,8 @@ auto unstamped_count(const std::string & stage) -> std::atomic<std::uint64_t> &
   return by_stage[stage];
 }
 
+std::atomic<std::uint64_t> edf_fallbacks{0};
+
 // What a DeadlineScope on this thread works with; a priority of 0 is none.
 struct Deadline
 {
@@ -981,6 +999,36 @@ struct Deadline
   std::chrono::nanoseconds deadline{};
   std::chrono::nanoseconds step{};
   std::atomic<std::uint64_t> * unstamped = nullptr;
+  int edf = -1;  // the capa_edf file this thread registered through; -1: it sets its levels
+  std::int64_t job = -1;  // with edf: the deadline of the job the module runs, -1 none
+
+  // The module puts the thread back where it was when it registered: the stage as bound.
+  void unregister() noexcept
+  {
+    if (edf < 0) {
+      return;
+    }
+    // Refused only for a thread that is not registered through this file, so nothing to undo.
+    (void)::ioctl(std::exchange(edf, -1), CAPA_EDF_UNREGISTER);
+    job = -1;
+  }
+
+  // A capa_edf call failed: the thread sets its own levels from here on, from its stage's priority.
+  void leave_edf() noexcept
+  {
+    edf_fallbacks.fetch_add(1, std::memory_order_relaxed);
+    const int fd = std::exchange(edf, -1);
+    job = -1;
+    level = 0;
+    if (::ioctl(fd, CAPA_EDF_UNREGISTER) == 0) {
+      return;
+    }
+    sched_param param{};
+    param.sched_priority = priority;
+    if (::sched_setparam(0, &param) != 0) {
+      *this = {};
+    }
+  }
 
   // Keeps the policy and SCHED_RESET_ON_FORK as bind set them.
   void move_to(int to) noexcept
@@ -999,8 +1047,30 @@ struct Deadline
 };
 thread_local Deadline by_deadline_here;
 
+// The stage this thread holds, released when the thread exits so a respawned thread can take it.
+struct Held
+{
+  std::string name;
+  Held() = default;
+  Held(const Held &) = delete;
+  auto operator=(const Held &) -> Held & = delete;
+  ~Held()
+  {
+    by_deadline_here.unregister();
+    if (name.empty()) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(claims().m);
+    claims().by_stage.erase(name);
+    republish_locked();
+  }
+};
+thread_local Held held;
+
 // A forked child has one thread and none of the parent's stages, and the parent's record is not
-// its to write. Holding the lock across fork keeps the child from inheriting a locked mutex.
+// its to write. Nor is the parent's capa_edf file: a registration through it would outlive the
+// child, so the child opens its own. Holding the lock across fork keeps the child from inheriting
+// a locked mutex.
 void on_fork_prepare()
 {
   claims().m.lock();
@@ -1014,6 +1084,9 @@ void on_fork_child()
   claims().by_stage.clear();
   held.name.clear();
   by_deadline_here = {};
+  if (claims().edf >= 0) {
+    (void)::close(std::exchange(claims().edf, -1));
+  }
   record::forget_after_fork();
   claims().m.unlock();
 }
@@ -1101,6 +1174,52 @@ auto delegate(const Stage & stage, const std::string & name, Report pre) -> Resu
   }
   return pre;
 }
+
+// Registers this thread with the capa_edf module, which then sets the priorities of its group's
+// jobs in deadline order. Without it the thread keeps setting its own levels.
+auto register_edf(const Stage & stage, Deadline & here) -> Finding
+{
+  const char * env = std::getenv("CAPA_EDF_DEVICE");
+  const std::string path = env != nullptr && *env != '\0' ? env : "/dev/capa_edf";
+  const std::string own = ": five levels set by the thread itself";
+  int fd = -1;
+  int err = 0;
+  {
+    std::lock_guard<std::mutex> lock(claims().m);
+    if (claims().edf < 0) {
+      claims().edf = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+      err = errno;
+    }
+    fd = claims().edf;
+  }
+  if (fd < 0) {
+    if (err == ENOENT) {
+      return {"deadline-order", Verdict::Info, "no " + path + own};
+    }
+    return {"deadline-order", Verdict::Warn, path + ": " + std::strerror(err) + own};
+  }
+  const int top = stage.opts.priority - 1;
+  const std::string at =
+    "capa_edf group " + std::to_string(stage.deadline_group) + ", top " + std::to_string(top);
+  if (
+    stage.deadline_group < 0 || stage.deadline_group >= CAPA_EDF_GROUPS || top > CAPA_EDF_TOP_MAX) {
+    return {
+      "deadline-order", Verdict::Warn,
+      at + " is outside the module's groups 0 to " + std::to_string(CAPA_EDF_GROUPS - 1) +
+        " and top " + std::to_string(CAPA_EDF_TOP_MIN) + " to " + std::to_string(CAPA_EDF_TOP_MAX) +
+        own};
+  }
+  capa_edf_register r{};
+  r.size = sizeof r;
+  r.group = static_cast<std::uint32_t>(stage.deadline_group);
+  r.top = static_cast<std::uint32_t>(top);
+  if (::ioctl(fd, CAPA_EDF_REGISTER, &r) != 0) {
+    err = errno;
+    return {"deadline-order", Verdict::Warn, at + ": " + std::strerror(err) + own};
+  }
+  here.edf = fd;
+  return {"deadline-order", Verdict::Ok, at};
+}
 }  // namespace
 
 // One stage names one thread. Two threads under one declaration would leave the file describing
@@ -1152,6 +1271,8 @@ auto apply_checked(const Stage & stage) -> Result<Report>
     c.by_stage[name] = Hold{self, stage.node, stage.group, stage.name, std::move(earlier)};
     held.name = name;
   }
+  // The module would restore the thread to what it ran at when it registered, over this stage.
+  by_deadline_here.unregister();
   auto applied = [&]() -> Result<Report> {
     auto pre = refused_for_permission_only(stage);
     if (!pre) {
@@ -1179,6 +1300,7 @@ auto apply_checked(const Stage & stage) -> Result<Report>
   if (by_deadline(stage)) {
     by_deadline_here = {
       stage.opts.priority, 0, stage.deadline, stage.deadline_step, &unstamped_count(name)};
+    rep.findings.push_back(register_edf(stage, by_deadline_here));
   }
   for (auto & f : rep.findings) {
     if (f.id == "priority-order") {
@@ -1198,13 +1320,31 @@ auto apply_checked(const Stage & stage) -> Result<Report>
   return rep;
 }
 
-DeadlineScope::DeadlineScope(std::chrono::nanoseconds age) noexcept : outer_(by_deadline_here.level)
+DeadlineScope::DeadlineScope(std::chrono::nanoseconds age) noexcept
+: outer_(by_deadline_here.level), outer_job_(by_deadline_here.job)
 {
   Deadline & here = by_deadline_here;
   if (here.priority == 0) {
     return;
   }
   const auto left = here.deadline - age;
+  if (here.edf >= 0) {
+    // steady_clock is CLOCK_MONOTONIC on Linux, the module's clock. A second BEGIN replaces the
+    // deadline of the job the outer scope began.
+    capa_edf_begin b{};
+    b.size = sizeof b;
+    b.deadline_ns = std::max<std::int64_t>(
+      0, (std::chrono::steady_clock::now().time_since_epoch() + left).count());
+    if (::ioctl(here.edf, CAPA_EDF_BEGIN, &b) == 0) {
+      here.job = b.deadline_ns;
+      left_ = std::chrono::nanoseconds(b.left_ns);
+      return;
+    }
+    here.leave_edf();
+    if (here.priority == 0) {
+      return;
+    }
+  }
   here.move_to(static_cast<int>(
     std::clamp<std::chrono::nanoseconds::rep>(left / here.step, 0, kDeadlineLevels - 1)));
   // The kernel puts a thread that lowers itself first among its new equals, ahead of a frame that
@@ -1219,7 +1359,22 @@ DeadlineScope::DeadlineScope(std::chrono::nanoseconds age) noexcept : outer_(by_
 
 DeadlineScope::~DeadlineScope()
 {
-  by_deadline_here.move_to(outer_);
+  Deadline & here = by_deadline_here;
+  if (here.edf < 0) {
+    here.move_to(outer_);
+    return;
+  }
+  // Back to the outer scope's deadline; only the outermost ends the job.
+  capa_edf_begin b{};
+  b.size = sizeof b;
+  b.deadline_ns = outer_job_;
+  const int r =
+    outer_job_ >= 0 ? ::ioctl(here.edf, CAPA_EDF_BEGIN, &b) : ::ioctl(here.edf, CAPA_EDF_END);
+  if (r != 0) {
+    here.leave_edf();
+    return;
+  }
+  here.job = outer_job_;
 }
 
 namespace detail
@@ -1241,6 +1396,11 @@ StampScope::StampScope(std::optional<std::uint64_t> stamp_ns, std::int64_t now_n
 auto unstamped(const Stage & stage) -> std::uint64_t
 {
   return unstamped_count(stage_name(stage)).load(std::memory_order_relaxed);
+}
+
+auto deadline_order_fallbacks() -> std::uint64_t
+{
+  return edf_fallbacks.load(std::memory_order_relaxed);
 }
 
 }  // namespace detail

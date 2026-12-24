@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -1390,6 +1391,7 @@ capa:
   const auto spec = must(capa::Spec::load(f.path()));
   for (const char * node : {"/a", "/mid", "/b"}) {
     EXPECT_EQ(spec.find(node)->deadline_step, std::chrono::milliseconds(10)) << node;
+    EXPECT_EQ(spec.find(node)->deadline_group, 0) << node;
   }
 }
 
@@ -1430,7 +1432,8 @@ TEST(Deadline, TheFileRefusesWhatWouldNotOrderFrames)
   refused("      target: soft\n      deadline_ms: 0\n", one, "more than 0");
   refused("      target: hard\n      deadline_ms: 50\n", one, "declare the chain soft");
   refused(soft, "        - {node: /a, policy: rr, priority: 20}\n", "Use fifo");
-  refused(soft, "        - {node: /a, policy: fifo, priority: 4}\n", "give it 5 or more");
+  refused(soft, "        - {node: /a, policy: fifo, priority: 6}\n", "give it 7 or more");
+  EXPECT_EQ(deadline_error(soft, "        - {node: /a, policy: fifo, priority: 7}\n"), "<loaded>");
   refused(soft, "        - {node: /a, policy: other}\n", "no worker");
   refused(
     soft, "        - {node: /a, policy: fifo, priority: 20, children: inherit}\n",
@@ -1454,15 +1457,65 @@ TEST(Deadline, TheOrderRulesCountTheLowestPriority)
       "}]\n    low:\n      target: soft\n      deadline_ms: 80\n"
       "      stages: [{node: /l, policy: fifo, priority: 20}]\n");
   };
-  EXPECT_NE(err(24).find("/h (20 to 24)"), std::string::npos) << err(24);
-  EXPECT_EQ(err(25), "<loaded>");
+  EXPECT_NE(err(26).find("/h (20 to 26)"), std::string::npos) << err(26);
+  EXPECT_EQ(err(27), "<loaded>");
 
-  // An external upstream stage at 18 would preempt the worker at 16 to 20.
-  const std::string flow = deadline_error(
-    "      target: soft\n      deadline_ms: 50\n",
-    "        - {name: driver, external: true, expect_priority: 18}\n"
-    "        - {node: /a, policy: fifo, priority: 20}\n");
-  EXPECT_NE(flow.find("runs above /a (16 to 20)"), std::string::npos) << flow;
+  // An external upstream stage above 14 would preempt the worker at 14 to 20.
+  const auto flow = [](int upstream) {
+    return deadline_error(
+      "      target: soft\n      deadline_ms: 50\n",
+      "        - {name: driver, external: true, expect_priority: " + std::to_string(upstream) +
+        "}\n        - {node: /a, policy: fifo, priority: 20}\n");
+  };
+  EXPECT_NE(flow(15).find("runs above /a (14 to 20)"), std::string::npos) << flow(15);
+  EXPECT_EQ(flow(14), "<loaded>");
+}
+
+// Every process that loads the file gives a stage the same capa_edf group: the stages that compare
+// deadlines with each other, numbered in file order.
+TEST(Deadline, StagesThatCompareDeadlinesShareAGroupNumber)
+{
+  SpecFile f(R"(
+capa:
+  chains:
+    a:
+      target: soft
+      deadline_ms: 40
+      stages:
+        - {node: /a, policy: fifo, priority: 20, cpus: [1]}
+        - {node: /cam, policy: fifo, priority: 20, cpus: [1]}
+    b:
+      target: soft
+      deadline_ms: 100
+      stages:
+        - {node: /b, policy: fifo, priority: 20, cpus: [2]}
+        - {node: /log, policy: other}
+    c:
+      target: soft
+      deadline_ms: 60
+      stages:
+        - {node: /cam, policy: fifo, priority: 20, cpus: [1]}
+        - {node: /c, policy: fifo, priority: 20, cpus: [1]}
+    d:
+      target: soft
+      criticality: 1
+      deadline_ms: 50
+      stages:
+        - {name: irq, kind: release, external: true, expect_priority: 40}
+        - {node: /d, policy: fifo, priority: 30, cpus: [2]}
+)");
+  const auto groups = [&] {
+    const auto spec = must(capa::Spec::load(f.path()));
+    std::vector<std::pair<std::string, int>> out;
+    for (const auto & s : spec.stages()) {
+      out.emplace_back(capa::detail::stage_name(s), s.deadline_group);
+    }
+    return out;
+  };
+  const std::vector<std::pair<std::string, int>> want{
+    {"/a", 0}, {"/cam", 0}, {"/b", 1}, {"/log", -1}, {"/c", 0}, {"irq", -1}, {"/d", 2}};
+  EXPECT_EQ(groups(), want) << "/cam sits on two chains, /d has another priority";
+  EXPECT_EQ(groups(), want);
 }
 
 TEST(Deadline, AScopeRunsTheThreadByTheTimeLeft)
@@ -1606,6 +1659,106 @@ TEST(Deadline, VerifyFromOutsideFindsAMovingThreadAsDeclared)
   }
   stop = true;
   mover.join();
+}
+
+namespace
+{
+struct EdfDeviceEnv
+{
+  explicit EdfDeviceEnv(const std::string & path) { ::setenv("CAPA_EDF_DEVICE", path.c_str(), 1); }
+  EdfDeviceEnv(const EdfDeviceEnv &) = delete;
+  auto operator=(const EdfDeviceEnv &) -> EdfDeviceEnv & = delete;
+  ~EdfDeviceEnv() { ::unsetenv("CAPA_EDF_DEVICE"); }
+};
+
+// The finding of binding `/a` and the priorities the thread runs at in a scope 0 ms old and after.
+auto bound_levels() -> std::pair<capa::Finding, std::vector<int>>
+{
+  std::pair<capa::Finding, std::vector<int>> out;
+  std::thread([&] {
+    const auto rep = must(capa::bind("/a"));
+    if (const capa::Finding * f = rep.find("deadline-order")) {
+      out.first = *f;
+    }
+    {
+      const capa::DeadlineScope scope(std::chrono::milliseconds(0));
+      out.second.push_back(capa::current().priority);
+    }
+    out.second.push_back(capa::current().priority);
+  }).join();
+  return out;
+}
+}  // namespace
+
+TEST(Deadline, WithoutTheModuleTheThreadSetsItsOwnLevels)
+{
+  SpecFile f(deadline_spec(""));
+  SpecEnv env(f.path());
+  const std::string missing = f.path() + ".no_capa_edf";
+  EdfDeviceEnv device(missing);
+  if (
+    must(capa::preflight(must(capa::Spec::load(f.path())).find("/a")->opts))
+      .find("policy-permission")
+      ->verdict != capa::Verdict::Ok) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  const auto [finding, levels] = bound_levels();
+  EXPECT_EQ(finding.verdict, capa::Verdict::Info) << finding.detail;
+  EXPECT_EQ(finding.detail, "no " + missing + ": five levels set by the thread itself");
+  EXPECT_EQ(levels, (std::vector<int>{16, 20}));
+}
+
+// A device that opens but refuses REGISTER leaves the thread on its own levels, which is no
+// fallback at run time. In a child, since the process keeps the device open once it opened.
+TEST(Deadline, ARefusedRegistrationLeavesTheThreadOnItsOwnLevels)
+{
+  SpecFile f(deadline_spec(""));
+  SpecEnv env(f.path());
+  if (
+    must(capa::preflight(must(capa::Spec::load(f.path())).find("/a")->opts))
+      .find("policy-permission")
+      ->verdict != capa::Verdict::Ok) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  const pid_t pid = ::fork();
+  ASSERT_GE(pid, 0);
+  if (pid == 0) {
+    EdfDeviceEnv device("/dev/null");
+    const auto [finding, levels] = bound_levels();
+    const bool ok = finding.verdict == capa::Verdict::Warn &&
+                    finding.detail.find("capa_edf group 0, top 19: ") == 0 &&
+                    levels == std::vector<int>{16, 20} &&
+                    capa::detail::deadline_order_fallbacks() == 0;
+    if (!ok) {
+      std::fprintf(stderr, "%s, levels %zu\n", finding.detail.c_str(), levels.size());
+    }
+    std::_Exit(ok ? 0 : 1);
+  }
+  int status = 0;
+  ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+  EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+// The module runs jobs below the stage's priority and reorders through one more.
+TEST(Deadline, VerifyTakesTheWholeBandAsDeclared)
+{
+  SpecFile f(deadline_spec(""));
+  const auto spec = must(capa::Spec::load(f.path()));
+  const capa::Stage & a = *spec.find("/a");
+  if (must(capa::preflight(a.opts)).find("policy-permission")->verdict != capa::Verdict::Ok) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  std::vector<capa::Verdict> got;
+  std::thread([&] {
+    for (int priority : {20, 14, 13, 21}) {
+      capa::Options o = a.opts;
+      o.priority = priority;
+      must(capa::detail::apply(o));
+      got.push_back(capa::verify(a, capa::this_tid()).find("observed-priority")->verdict);
+    }
+  }).join();
+  using capa::Verdict;
+  EXPECT_EQ(got, (std::vector<Verdict>{Verdict::Ok, Verdict::Ok, Verdict::Fail, Verdict::Fail}));
 }
 
 TEST(Deadline, AScopeDoesNothingWithoutAStageThatHasADeadline)

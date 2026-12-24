@@ -522,3 +522,50 @@ def test_the_file_refuses_a_deadline_that_would_not_order_frames(tmp_path):
     )
     with pytest.raises(RuntimeError, match="declare the chain soft"):
         capa.Spec.load(str(path))
+
+
+def test_stages_that_compare_deadlines_share_a_group_number(tmp_path):
+    path = tmp_path / "groups.yaml"
+    path.write_text(
+        "capa:\n  chains:\n"
+        "    a:\n      target: soft\n      deadline_ms: 40\n      stages:\n"
+        "        - {node: /a, policy: fifo, priority: 20, cpus: [1]}\n"
+        "        - {node: /cam, policy: fifo, priority: 20, cpus: [1]}\n"
+        "    b:\n      target: soft\n      deadline_ms: 100\n      stages:\n"
+        "        - {node: /b, policy: fifo, priority: 20, cpus: [2]}\n"
+        "        - {node: /log, policy: other}\n"
+        "    c:\n      target: soft\n      deadline_ms: 60\n      stages:\n"
+        "        - {node: /cam, policy: fifo, priority: 20, cpus: [1]}\n"
+        "        - {node: /c, policy: fifo, priority: 20, cpus: [1]}\n"
+    )
+    for _ in range(2):
+        groups = [(s.node, s.deadline_group) for s in capa.Spec.load(str(path)).stages()]
+        assert groups == [("/a", 0), ("/cam", 0), ("/b", 1), ("/log", -1), ("/c", 0)]
+
+
+def test_without_the_module_the_thread_sets_its_own_levels(tmp_path, monkeypatch):
+    path = tmp_path / "deadline.yaml"
+    path.write_text(
+        "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 50\n      stages:\n"
+        "        - {node: /a, policy: fifo, priority: 20}\n"
+    )
+    missing = str(tmp_path / "no_capa_edf")
+    monkeypatch.setenv("CAPA_SPEC", str(path))
+    monkeypatch.setenv("CAPA_EDF_DEVICE", missing)
+    if (
+        capa.preflight(capa.Spec.load().stage("/a").opts).find("policy-permission").verdict
+        != capa.Verdict.Ok
+    ):
+        pytest.skip("capa-cap:rtprio no SCHED_FIFO here")
+    got = []
+
+    def worker():
+        found = capa.bind("/a").find("deadline-order")
+        got.append((found.verdict, found.detail))
+        with capa.DeadlineScope(timedelta(0)):
+            got.append(capa.current().priority)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(timeout=5.0)
+    assert got == [(capa.Verdict.Info, f"no {missing}: five levels set by the thread itself"), 16]

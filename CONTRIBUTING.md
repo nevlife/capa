@@ -84,6 +84,8 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | X-034 | 마감이 있는 stage에 bind한 그룹의 flux 콜백은 노드 코드 없이 프레임의 header stamp로 연 DeadlineScope 안에서 실행된다 | `DeadlineHook.AFluxCallbackRunsAtThePriorityItsFramesStampGives` | `test_a_flux_callback_runs_at_the_priority_its_frames_stamp_gives` |
 | X-035 | stamp가 있는 프레임이 없는 flux 콜백은 stage의 우선순위로 실행되고 unstamped가 센다 | `DeadlineHook.AFrameWithoutAStampRunsAtTheStagesPriorityAndIsCounted` | `test_a_frame_without_a_stamp_runs_at_the_stages_priority_and_is_counted` |
 | X-036 | Join의 콜백은 입력 중 가장 오래된 stamp로 실행된다 | `DeadlineHook.AJoinRunsByItsOldestStamp` | `test_a_join_runs_by_its_oldest_stamp` |
+| X-037 | 우선순위가 같고 CPU를 공유하는 마감 stage끼리 이어진 것은 같은 deadline_group을 받고, 번호는 파일만으로 정해진다 | `Deadline.StagesThatCompareDeadlinesShareAGroupNumber` | `test_stages_that_compare_deadlines_share_a_group_number` |
+| X-038 | /dev/capa_edf가 없으면 마감 stage의 bind는 deadline-order Info를 내고, 스레드가 다섯 단계를 직접 설정한다 | `Deadline.WithoutTheModuleTheThreadSetsItsOwnLevels` | `test_without_the_module_the_thread_sets_its_own_levels` |
 
 ### 2. 의도한 차이
 

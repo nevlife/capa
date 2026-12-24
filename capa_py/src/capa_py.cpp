@@ -179,6 +179,7 @@ NB_MODULE(_capa, m)  // NOLINT(modernize-use-trailing-return-type): the macro wr
     .def_ro("strict", &capa::Stage::strict)
     .def_ro("deadline", &capa::Stage::deadline)
     .def_ro("deadline_step", &capa::Stage::deadline_step)
+    .def_ro("deadline_group", &capa::Stage::deadline_group)
     .def_ro("chain", &capa::Stage::chain);
 
   nb::class_<capa::Spec>(m, "Spec")

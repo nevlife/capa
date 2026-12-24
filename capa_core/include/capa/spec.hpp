@@ -76,6 +76,9 @@ struct Stage
   // none.
   std::chrono::milliseconds deadline{0};
   std::chrono::nanoseconds deadline_step{0};  // the time left that is worth one priority
+  // The capa_edf group: deadline stages of one priority linked by shared cpus, numbered from 0 in
+  // file order. -1: none.
+  int deadline_group = -1;
 
   std::string chain;  // which chain declared this, for error messages
 };
@@ -83,6 +86,8 @@ struct Stage
 // shortcut: 5 levels over half the longest deadline were as good as 30 in simulation, make them the
 // file's once a host shows otherwise.
 constexpr int kDeadlineLevels = 5;
+// A deadline stage's own priority and the 6 below, which capa_edf's jobs and reordering take.
+constexpr int kDeadlineBand = 7;
 
 class Spec;
 
@@ -91,7 +96,7 @@ namespace detail
 // How messages spell a stage: `node`, `node/group`, or `name`.
 auto stage_name(const Stage & stage) -> std::string;
 auto reject_external(const Stage & stage, const char * caller) -> Result<void>;
-// The priority the stage's thread may go down to; its own without a deadline.
+// The lowest priority the stage reserves; its own without a deadline.
 auto lowest_priority(const Stage & stage) -> int;
 // Each chain's stages, as indices into stages(), in flow order.
 auto chains(const Spec & spec) -> const std::vector<std::vector<std::size_t>> &;
@@ -164,6 +169,7 @@ public:
 
 private:
   int outer_ = 0;
+  std::int64_t outer_job_ = -1;  // with capa_edf: the deadline the outer scope began, -1 none
   std::optional<std::chrono::nanoseconds> left_;
 };
 
@@ -193,6 +199,9 @@ private:
 
 // The callbacks a StampScope ran at the stage's own priority for want of a stamp, from any thread.
 auto unstamped(const Stage & stage) -> std::uint64_t;
+
+// Threads of this process that a capa_edf call refused after REGISTER, now on their own levels.
+auto deadline_order_fallbacks() -> std::uint64_t;
 }  // namespace detail
 
 template <class F>

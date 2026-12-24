@@ -42,6 +42,10 @@ endif()
 # CAPA_FUZZER=ON instruments the library too, so the fuzzer is guided by the parser's edges and
 # not only the harness's. Clang only: cmake -DCAPA_FUZZER=ON -DCMAKE_CXX_COMPILER=clang++
 set(CAPA_FUZZER OFF CACHE BOOL "Build the fuzz harness with libFuzzer (clang only)")
+
+# src/capa_edf.h is a copy of the capa_edf kernel module's ABI header. Given the module's copy, a
+# test checks that the two are the same.
+set(CAPA_EDF_HEADER "" CACHE FILEPATH "The capa_edf module's capa_edf.h, to compare with ours")
 if(CAPA_FUZZER)
   add_compile_options(-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -g)
   add_link_options(-fsanitize=address,undefined)
@@ -116,6 +120,10 @@ if(ament_cmake_FOUND)
     if(NOT CAPA_FUZZER)
       add_test(NAME fuzz_spec_corpus COMMAND fuzz_spec)
     endif()
+    if(CAPA_EDF_HEADER)
+      add_test(NAME capa_edf_header COMMAND ${CMAKE_COMMAND} -E compare_files
+        ${CAPA_EDF_HEADER} ${CMAKE_CURRENT_SOURCE_DIR}/src/capa_edf.h)
+    endif()
   endif()
 
   ament_package()
@@ -156,6 +164,10 @@ else()
       "CAPA_RUN_DIR=${CAPA_TEST_RUN_DIR};CAPA_DAEMON_DIR=${CAPA_TEST_DAEMON_DIR}")
     if(NOT CAPA_FUZZER)
       add_test(NAME fuzz_spec_corpus COMMAND fuzz_spec)
+    endif()
+    if(CAPA_EDF_HEADER)
+      add_test(NAME capa_edf_header COMMAND ${CMAKE_COMMAND} -E compare_files
+        ${CAPA_EDF_HEADER} ${CMAKE_CURRENT_SOURCE_DIR}/src/capa_edf.h)
     endif()
   endif()
 endif()

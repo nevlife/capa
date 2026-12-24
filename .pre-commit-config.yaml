@@ -6,6 +6,7 @@ repos:
     hooks:
       - id: clang-format
         types_or: [c++, c]
+        exclude: ^capa_core/src/capa_edf\.h$  # the kernel module's ABI header, byte for byte
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.16.9

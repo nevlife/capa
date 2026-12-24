@@ -199,6 +199,9 @@ class Stage:
     def deadline_step(self) -> datetime.timedelta: ...
 
     @property
+    def deadline_group(self) -> int: ...
+
+    @property
     def chain(self) -> str: ...
 
 class StampScope:
