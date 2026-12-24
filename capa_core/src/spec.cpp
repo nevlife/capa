@@ -1070,7 +1070,7 @@ struct Deadline
     if (edf < 0) {
       return;
     }
-    // Refused only for a thread that is not registered through this file, so nothing to undo.
+    // Refused only for a thread that is not registered, so nothing to undo.
     (void)::ioctl(std::exchange(edf, -1), CAPA_EDF_UNREGISTER);
     job = -1;
   }

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 /*
  * Userspace ABI of /dev/capa_edf; semantics and errors are in README.md.
- * BEGIN, END and UNREGISTER must use the file the thread registered through.
+ * BEGIN must use the file the thread registered through; END and UNREGISTER any.
  */
 #ifndef _CAPA_EDF_H
 #define _CAPA_EDF_H
