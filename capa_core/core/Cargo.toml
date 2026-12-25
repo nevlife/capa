@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 libc = "0.2"
+# yaml-cpp's conversions are capa's own (yaml.rs); the parser is this crate's.
+yaml-rust2 = { version = "0.13", default-features = false }
 
 [lints]
 workspace = true

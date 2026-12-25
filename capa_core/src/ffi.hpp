@@ -9,12 +9,40 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <vector>
 
 // Conversions between the C++ structs and the C views of capa_ffi.h. A view points into the C++
 // object, which outlives the call it is passed to.
 
+namespace capa::detail
+{
+
+// Owns the Rust core's loaded file. A Spec shares it with its copies.
+struct SpecHandle
+{
+  explicit SpecHandle(capa_spec * h) : p(h) {}
+  ~SpecHandle() { capa_spec_free(p); }
+  SpecHandle(const SpecHandle &) = delete;
+  auto operator=(const SpecHandle &) -> SpecHandle & = delete;
+  SpecHandle(SpecHandle &&) = delete;
+  auto operator=(SpecHandle &&) -> SpecHandle & = delete;
+
+  // A Spec owning `h`, with C++ copies of its stages and chains; empty for NULL.
+  static auto spec(capa_spec * h) -> Spec;
+
+  capa_spec * p;
+};
+
+}  // namespace capa::detail
+
 namespace capa::ffi
 {
+
+inline auto raw(const Spec & spec) -> const capa_spec *
+{
+  const detail::SpecHandle * h = detail::handle(spec);
+  return h != nullptr ? h->p : nullptr;
+}
 
 inline auto view(const std::string & s) -> capa_str
 {
@@ -57,6 +85,41 @@ inline auto stage(const Stage & s) -> capa_stage
     s.deadline_group,
     s.deadline_group_cpus,
     view(s.chain)};
+}
+
+inline auto cpus(const std::uint32_t * p, std::size_t n) -> std::vector<std::uint32_t>
+{
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): n cpus
+  return n == 0 ? std::vector<std::uint32_t>() : std::vector<std::uint32_t>(p, p + n);
+}
+
+inline auto from_stage(const capa_stage & s) -> Stage
+{
+  Stage st;
+  st.node = text(s.node);
+  st.group = text(s.group);
+  st.holds.subscription = text(s.holds_subscription);
+  st.holds.service = text(s.holds_service);
+  st.name = text(s.name);
+  st.kind = static_cast<Kind>(s.kind);
+  st.external = s.external;
+  st.expect_priority = s.expect_priority;
+  st.match.irq = text(s.match_irq);
+  st.match.process = text(s.match_process);
+  st.match.arg = text(s.match_arg);
+  st.match.thread = text(s.match_thread);
+  st.children_cpus = cpus(s.children_cpus, s.children_cpus_len);
+  st.opts.policy = static_cast<Policy>(s.opts.policy);
+  st.opts.priority = s.opts.priority;
+  st.opts.cpus = cpus(s.opts.cpus, s.opts.cpus_len);
+  st.opts.children = static_cast<Children>(s.opts.children);
+  st.strict = static_cast<Strictness>(s.strict);
+  st.deadline = std::chrono::milliseconds(s.deadline_ms);
+  st.deadline_step = std::chrono::nanoseconds(s.deadline_step_ns);
+  st.deadline_group = s.deadline_group;
+  st.deadline_group_cpus = s.deadline_group_cpus;
+  st.chain = text(s.chain);
+  return st;
 }
 
 inline auto thread_state(const ThreadState & st) -> capa_thread_state

@@ -6,9 +6,12 @@ mod error;
 pub mod host;
 pub mod preflight;
 pub mod record;
+pub mod spec;
 mod sys;
 mod types;
+mod yaml;
 
 pub use counters::{verify_now, verify_window};
 pub use error::{Error, ErrorKind, Result};
+pub use spec::GroupContent;
 pub use types::*;

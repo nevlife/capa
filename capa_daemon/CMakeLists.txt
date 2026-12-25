@@ -20,15 +20,10 @@ if(NOT CARGO)
   message(FATAL_ERROR "cargo not found: install rustup (docs/daemon.md)")
 endif()
 
-if(TARGET yaml-cpp::yaml-cpp)
-  set(yaml_cpp yaml-cpp::yaml-cpp)
-else()
-  set(yaml_cpp yaml-cpp)
-endif()
 set(CARGO_DIR ${CMAKE_CURRENT_BINARY_DIR}/cargo)
 set(CARGO_ENV
   CARGO_TARGET_DIR=${CARGO_DIR}
-  CAPA_CORE_LINK=$<TARGET_LINKER_FILE:capa_core::capa_core>:$<TARGET_LINKER_FILE:${yaml_cpp}>)
+  CAPA_CORE_LINK=$<TARGET_LINKER_FILE:capa_core::capa_core>)
 
 # Always runs; cargo decides what is out of date. The toolchain file is found from the working
 # directory, not from --manifest-path. MAKEFLAGS and MFLAGS name make's jobserver pipes, which a custom

@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <memory>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -102,6 +103,9 @@ auto reject_external(const Stage & stage, const char * caller) -> Result<void>;
 auto lowest_priority(const Stage & stage) -> int;
 // Each chain's stages, as indices into stages(), in flow order.
 auto chains(const Spec & spec) -> const std::vector<std::vector<std::size_t>> &;
+// The Rust core's copy of the file, which the functions taking a Spec read.
+struct SpecHandle;
+auto handle(const Spec & spec) -> const SpecHandle *;
 }  // namespace detail
 
 class Spec
@@ -134,6 +138,9 @@ public:
 
 private:
   friend auto detail::chains(const Spec & spec) -> const std::vector<std::vector<std::size_t>> &;
+  friend auto detail::handle(const Spec & spec) -> const detail::SpecHandle *;
+  friend struct detail::SpecHandle;
+  std::shared_ptr<const detail::SpecHandle> handle_;  // null for the empty spec
   std::vector<Stage> stages_;
   std::vector<std::vector<std::size_t>> chains_;
 };

@@ -87,6 +87,8 @@ typedef struct capa_finding
 } capa_finding;
 
 typedef struct capa_report capa_report;
+/* A loaded chain file; NULL is the empty spec. */
+typedef struct capa_spec capa_spec;
 
 void capa_report_free(capa_report * r);
 size_t capa_report_len(const capa_report * r);
@@ -97,14 +99,39 @@ bool capa_report_finding(const capa_report * r, size_t i, capa_finding * out);
 capa_status capa_host_preflight(
   capa_str root, int32_t tid, const capa_options * opts, int32_t control_priority, uint32_t strict,
   capa_report ** out);
-capa_status capa_host_preflight_spec(
-  capa_str root, const capa_stage * stages, size_t n, const size_t * chain_items,
-  const size_t * chain_lens, size_t nchains, capa_report ** out);
+capa_status capa_host_preflight_spec(capa_str root, const capa_spec * s, capa_report ** out);
 capa_status capa_host_verify_now(
   capa_str root, int32_t tid, const capa_thread_state * st, capa_report ** out);
 capa_status capa_host_verify_window(
   const capa_stage * st, int32_t tid, int64_t window_ms, capa_report ** out);
 char * capa_host_blocking_layers(void);
+
+/* Chain file */
+
+/* None, in a size_t answer. */
+#define CAPA_NONE SIZE_MAX
+
+typedef struct capa_group_content
+{
+  bool is_default;
+  const capa_str * subscriptions;
+  size_t subscriptions_len;
+  const capa_str * services;
+  size_t services_len;
+} capa_group_content;
+
+capa_status capa_spec_load(capa_str path, bool from_env, capa_spec ** out);
+void capa_spec_free(capa_spec * s);
+size_t capa_spec_len(const capa_spec * s);
+bool capa_spec_stage(const capa_spec * s, size_t i, capa_stage * out);
+size_t capa_spec_chains(const capa_spec * s);
+bool capa_spec_chain(const capa_spec * s, size_t c, const size_t ** stages, size_t * len);
+size_t capa_spec_find(const capa_spec * s, capa_str target, capa_str group);
+capa_status capa_spec_stage_index(
+  const capa_spec * s, capa_str target, capa_str group, size_t * out);
+size_t capa_spec_external(const capa_spec * s, size_t * out);
+capa_status capa_spec_declared(
+  const capa_spec * s, capa_str node, const capa_group_content * groups, size_t n, size_t * out);
 
 /* Records */
 

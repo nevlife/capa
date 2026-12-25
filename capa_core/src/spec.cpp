@@ -1,6 +1,7 @@
 #include "capa/spec.hpp"
 
 #include "capa_edf.h"
+#include "ffi.hpp"
 #include "host.hpp"
 #include "parse_number.hpp"
 #include "record.hpp"
@@ -11,7 +12,6 @@
 #include <sched.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
-#include <yaml-cpp/yaml.h>
 
 #include <algorithm>
 #include <atomic>
@@ -71,82 +71,6 @@ auto lowest_priority(const Stage & stage) -> int
 namespace
 {
 
-auto fail(const std::string & why) -> Error
-{
-  return {ErrorKind::Failed, "capa: spec: " + why};
-}
-
-// Every key a node may carry is listed, and anything else is refused. That is why the file has no
-// version field: a version number announces a schema change but says nothing about `priorty`.
-auto reject_unknown_keys(
-  const YAML::Node & map, const std::set<std::string> & known,
-  const std::string & where) -> Result<void>
-{
-  for (const auto & kv : map) {
-    const auto key = kv.first.as<std::string>();
-    if (known.count(key) == 0) {
-      return fail("unknown key '" + key + "' in " + where);
-    }
-  }
-  return {};
-}
-
-auto parse_policy(const std::string & s, const std::string & where) -> Result<Policy>
-{
-  if (s == "inherit") {
-    return Policy::Inherit;
-  }
-  if (s == "other") {
-    return Policy::Other;
-  }
-  if (s == "fifo") {
-    return Policy::Fifo;
-  }
-  if (s == "rr") {
-    return Policy::RoundRobin;
-  }
-  return fail("unknown policy '" + s + "' in " + where + " (inherit / other / fifo / rr)");
-}
-
-auto parse_kind(const std::string & s, const std::string & where) -> Result<Kind>
-{
-  if (s == "worker") {
-    return Kind::Worker;
-  }
-  if (s == "release") {
-    return Kind::Release;
-  }
-  return fail("unknown kind '" + s + "' in " + where + " (worker / release)");
-}
-
-auto parse_children(const std::string & s, const std::string & where) -> Result<Children>
-{
-  if (s == "reset") {
-    return Children::Reset;
-  }
-  if (s == "inherit") {
-    return Children::Inherit;
-  }
-  return fail("unknown children '" + s + "' in " + where + " (reset / inherit)");
-}
-
-auto parse_target(const YAML::Node & chain, const std::string & where) -> Result<Strictness>
-{
-  if (!chain["target"]) {
-    return fail("chain " + where + " has no target (hard / soft)");
-  }
-  const auto t = chain["target"].as<std::string>();
-  if (t == "hard") {
-    return Strictness::Hard;
-  }
-  if (t == "soft") {
-    return Strictness::Soft;
-  }
-  return fail("unknown target '" + t + "' in chain " + where + " (hard / soft)");
-}
-
-// A SCHED_OTHER thread takes no part in RT priority, so it sits outside every ordering rule.
-// Requiring it to keep climbing would reject a soft consumer at the end of a chain.
 auto is_rt(const Stage & s) -> bool
 {
   if (s.external) {
@@ -165,826 +89,123 @@ auto by_deadline(const Stage & s) -> bool
   return s.deadline.count() > 0;
 }
 
-// Two stages whose levels are compared with each other: any order between them is by deadline.
-auto same_levels(const Stage & a, const Stage & b) -> bool
+// A Spec of the Rust core's file `h`, or the error of the load that made it.
+auto adopt(capa_status status, capa_spec * h) -> Result<Spec>
 {
-  return by_deadline(a) && by_deadline(b) && priority(a) == priority(b);
-}
-
-// No cpus means any cpu, and an external stage's cpus are not in the file: both may land on any
-// core, so both are treated as sharing every one.
-auto share_a_cpu(const Stage & a, const Stage & b) -> bool
-{
-  if (a.external || b.external || a.opts.cpus.empty() || b.opts.cpus.empty()) {
-    return true;
+  if (status != CAPA_OK) {
+    return ffi::error(status);
   }
-  for (auto c : a.opts.cpus) {
-    if (std::find(b.opts.cpus.begin(), b.opts.cpus.end(), c) != b.opts.cpus.end()) {
-      return true;
-    }
-  }
-  return false;
-}
-
-auto parse_holds(const YAML::Node & h, Stage & st, const std::string & chain) -> Result<void>
-{
-  const std::string where = detail::stage_name(st) + " in chain " + chain;
-  if (!h.IsMap()) {
-    return fail("stage " + where + ": holds is not a mapping");
-  }
-  if (auto r = reject_unknown_keys(h, {"subscription", "service"}, "the holds of stage " + where);
-      !r) {
-    return r;
-  }
-  if (h["subscription"]) {
-    st.holds.subscription = h["subscription"].as<std::string>();
-  }
-  if (h["service"]) {
-    st.holds.service = h["service"].as<std::string>();
-  }
-  const std::string name = st.holds.subscription.empty() ? st.holds.service : st.holds.subscription;
-  if (h.size() != 1 || name.empty() || name.front() != '/') {
-    return fail(
-      "stage " + where +
-      ": holds is {subscription: <topic>} or {service: <name>}, one resolved name starting with "
-      "'/'");
-  }
-  if (st.group.empty()) {
-    return fail(
-      "stage " + where +
-      ": holds needs a group label; the label names the stage, holds finds its group");
-  }
-  return {};
-}
-
-auto parse_stage(const YAML::Node & n, const std::string & chain) -> Result<Stage>
-{
-  if (!n.IsMap()) {
-    return fail("a stage in chain " + chain + " is not a mapping");
-  }
-  if (auto r = reject_unknown_keys(
-        n,
-        {"node", "group", "holds", "name", "kind", "external", "expect_priority", "policy",
-         "priority", "cpus", "children", "match", "children_cpus"},
-        "a stage of chain " + chain);
-      !r) {
-    return r.error();
-  }
-
-  Stage st;
-  st.chain = chain;
-  if (n["node"] && n["name"]) {
-    return fail("a stage in chain " + chain + " has both node and name");
-  }
-  if (n["name"]) {
-    st.name = n["name"].as<std::string>();
-    if (st.name.empty() || st.name.front() == '/') {
-      return fail(
-        "stage name '" + st.name + "' in chain " + chain +
-        " must be non-empty and must not start with '/', which is how node stages are spelled");
-    }
-    if (n["group"] || n["holds"]) {
-      return fail("stage " + st.name + " in chain " + chain + " is a name, not a node");
-    }
-  } else if (n["node"]) {
-    st.node = n["node"].as<std::string>();
-    if (st.node.empty() || st.node.front() != '/') {
-      return fail(
-        "stage node '" + st.node + "' in chain " + chain + " must be a fully-qualified name");
-    }
-    if (n["group"]) {
-      st.group = n["group"].as<std::string>();
-    }
-    if (n["holds"]) {
-      if (auto r = parse_holds(n["holds"], st, chain); !r) {
-        return r.error();
-      }
-    }
-  } else {
-    return fail("a stage in chain " + chain + " has neither node nor name");
-  }
-  const std::string where = detail::stage_name(st);
-
-  if (n["kind"]) {
-    auto kind = parse_kind(n["kind"].as<std::string>(), where);
-    if (!kind) {
-      return kind.error();
-    }
-    st.kind = *kind;
-  }
-
-  st.external = n["external"] && n["external"].as<bool>();
-  if (st.external) {
-    if (n["policy"] || n["priority"] || n["cpus"] || n["children"] || n["children_cpus"]) {
-      return fail(
-        "external stage " + where +
-        " must not carry policy/priority/cpus/children; capa does not set it. Use "
-        "expect_priority to record what it should already be running at");
-    }
-    if (n["match"] || n["holds"]) {
-      return fail(
-        "external stage " + where +
-        " must not carry match or holds: both pick a thread to set, and external says nobody "
-        "sets it");
-    }
-    if (n["expect_priority"]) {
-      st.expect_priority = n["expect_priority"].as<int>();
-    }
-    if (st.expect_priority < 0 || st.expect_priority > 99) {
-      return fail(
-        "external stage " + where + ": expect_priority " + std::to_string(st.expect_priority) +
-        " is outside 1..99 (0 = not declared)");
-    }
-    return st;
-  }
-
-  if (n["expect_priority"]) {
-    return fail(
-      "stage " + where +
-      " is not external, so expect_priority does not apply; capa sets this thread and reads "
-      "back what it got");
-  }
-  if (n["policy"]) {
-    auto policy = parse_policy(n["policy"].as<std::string>(), where);
-    if (!policy) {
-      return policy.error();
-    }
-    st.opts.policy = *policy;
-  }
-  if (n["priority"]) {
-    st.opts.priority = n["priority"].as<int>();
-  }
-  if (n["cpus"]) {
-    for (const auto & c : n["cpus"]) {
-      st.opts.cpus.push_back(c.as<std::uint32_t>());
-    }
-  }
-  if (n["children"]) {
-    auto children = parse_children(n["children"].as<std::string>(), where);
-    if (!children) {
-      return children.error();
-    }
-    st.opts.children = *children;
-  }
-  if (auto valid = st.opts.validate(); !valid) {
-    return fail("stage " + where + ": " + valid.error().what);
-  }
-  if (n["match"]) {
-    const YAML::Node & m = n["match"];
-    if (!m.IsMap()) {
-      return fail("stage " + where + ": match is not a mapping");
-    }
-    if (auto r = reject_unknown_keys(
-          m, {"irq", "process", "arg", "thread"}, "the match of stage " + where);
-        !r) {
-      return r.error();
-    }
-    for (const auto & [key, field] :
-         {std::pair{"irq", &st.match.irq},
-          {"process", &st.match.process},
-          {"arg", &st.match.arg},
-          {"thread", &st.match.thread}}) {
-      if (!m[key]) {
-        continue;
-      }
-      *field = m[key].as<std::string>();
-      // The daemon's state file is one line per thread, tab-separated.
-      if (field->find_first_of("\t\n") != std::string::npos) {
-        return fail("stage " + where + ": match " + key + " holds a tab or newline");
-      }
-    }
-    const bool by_irq = !st.match.irq.empty();
-    const bool by_process =
-      !st.match.thread.empty() && (!st.match.process.empty() || !st.match.arg.empty());
-    if (by_irq == by_process || (by_irq && (m["process"] || m["arg"] || m["thread"]))) {
-      return fail(
-        "stage " + where +
-        ": match is either {irq: <name>} or {process: <comm>, arg: <argv element>, thread: "
-        "<comm>} with thread and at least one of process and arg");
-    }
-    if (n["holds"]) {
-      return fail(
-        "stage " + where +
-        ": holds picks a group thread that binds itself, and match one the daemon sets");
-    }
-    if (st.opts.policy == Policy::Inherit && st.opts.cpus.empty()) {
-      return fail(
-        "stage " + where +
-        ": a matched stage with no policy and no cpus gives the daemon nothing to set");
-    }
-  }
-  if (n["children_cpus"]) {
-    for (const auto & c : n["children_cpus"]) {
-      st.children_cpus.push_back(c.as<std::uint32_t>());
-    }
-    if (st.opts.cpus.empty() || st.opts.children != Children::Reset) {
-      return fail(
-        "stage " + where +
-        ": children_cpus moves reset children off the stage's cpus, so it needs cpus and "
-        "children: reset");
-    }
-    for (auto c : st.children_cpus) {
-      if (c >= 1024) {
-        return fail(
-          "stage " + where + ": children_cpus " + std::to_string(c) + " is past the cpu set");
-      }
-      if (std::find(st.opts.cpus.begin(), st.opts.cpus.end(), c) != st.opts.cpus.end()) {
-        return fail(
-          "stage " + where + ": children_cpus includes cpu " + std::to_string(c) +
-          ", one of the stage's own; the children would stay where they are");
-      }
-    }
-  }
-  return st;
-}
-
-auto same_declaration(const Stage & a, const Stage & b) -> bool
-{
-  return a.kind == b.kind && a.external == b.external && a.expect_priority == b.expect_priority &&
-         a.opts.policy == b.opts.policy && a.opts.priority == b.opts.priority &&
-         a.opts.cpus == b.opts.cpus && a.opts.children == b.opts.children &&
-         a.match.irq == b.match.irq && a.match.process == b.match.process &&
-         a.match.arg == b.match.arg && a.match.thread == b.match.thread &&
-         a.holds.subscription == b.holds.subscription && a.holds.service == b.holds.service &&
-         a.children_cpus == b.children_cpus;
-}
-
-struct Chain
-{
-  std::string name;
-  std::vector<std::size_t> members;  // indices into the spec's stages, in flow order
-  std::chrono::milliseconds deadline{0};
-};
-
-auto at(const Stage & s) -> std::string
-{
-  return detail::stage_name(s) + " (" +
-         (by_deadline(s) ? std::to_string(detail::lowest_priority(s)) + " to " : std::string()) +
-         std::to_string(priority(s)) + ")";
-}
-
-// A SCHED_OTHER stage that wakes the RT stages after it on a cpu they share is preempted by the
-// first one it wakes and, not being RT, is not pushed to a free cpu: the rest wait out that
-// stage's work. This was measured only with both stages pinned, so unpinned ones are left out.
-auto check_other_feeds_rt(const std::vector<Stage> & stages, const Chain & chain, std::size_t i)
-  -> Result<void>
-{
-  const Stage & up = stages[chain.members[i]];
-  if (
-    up.kind != Kind::Worker || up.external || up.opts.policy != Policy::Other ||
-    up.opts.cpus.empty()) {
-    return {};
-  }
-  for (std::size_t j = i + 1; j < chain.members.size(); ++j) {
-    const Stage & down = stages[chain.members[j]];
-    if (
-      down.kind != Kind::Worker || !is_rt(down) || down.opts.cpus.empty() ||
-      !share_a_cpu(up, down)) {
-      continue;
-    }
-    return fail(
-      "chain " + chain.name + ": " + detail::stage_name(up) + " is not RT and feeds " + at(down) +
-      " on a cpu they share. The first stage it wakes there preempts it, and the stages it has "
-      "not woken yet wait for that one's work; make it RT or move it off that cpu");
-  }
-  return {};
-}
-
-// Upstream must not preempt downstream where the two can meet on a cpu: a new instance's early
-// stage would overtake the previous instance's late one. Equal is fine, since FIFO does not
-// preempt at equal priority. Stages on disjoint cpus never preempt each other, so no rule binds
-// them.
-auto check_flow(const std::vector<Stage> & stages, const Chain & chain) -> Result<void>
-{
-  for (std::size_t i = 0; i < chain.members.size(); ++i) {
-    const Stage & up = stages[chain.members[i]];
-    if (auto r = check_other_feeds_rt(stages, chain, i); !r) {
-      return r;
-    }
-    if (up.kind != Kind::Worker || !is_rt(up)) {
-      continue;
-    }
-    for (std::size_t j = i + 1; j < chain.members.size(); ++j) {
-      const Stage & down = stages[chain.members[j]];
-      if (down.kind != Kind::Worker || !is_rt(down) || !share_a_cpu(up, down)) {
-        continue;
-      }
-      if (!same_levels(up, down) && detail::lowest_priority(down) < priority(up)) {
-        return fail(
-          "chain " + chain.name + ": " + at(up) + " runs above " + at(down) +
-          ", which is downstream of it on a cpu they share. An upstream stage that preempts a "
-          "downstream one starves it");
-      }
-    }
-  }
-  return {};
-}
-
-// A release thread only hands work on. Below the worker it feeds on the same cpu, the work is
-// released late or a timer job is skipped.
-auto check_release(const std::vector<Stage> & stages, const Chain & chain) -> Result<void>
-{
-  for (auto ri : chain.members) {
-    const Stage & r = stages[ri];
-    if (r.kind != Kind::Release || !is_rt(r)) {
-      continue;
-    }
-    for (auto wi : chain.members) {
-      const Stage & w = stages[wi];
-      if (w.kind != Kind::Worker || !is_rt(w) || !share_a_cpu(r, w)) {
-        continue;
-      }
-      if (priority(r) <= priority(w)) {
-        return fail(
-          "chain " + chain.name + ": release stage " + at(r) + " does not run above worker " +
-          at(w) +
-          " on a cpu they share. A release thread below the work it releases hands it "
-          "on late");
-      }
-    }
-  }
-  return {};
-}
-
-// On a shared cpu the more critical chain comes first, whole. A stage's criticality is the
-// highest among the chains it sits on.
-auto check_criticality(const std::vector<Stage> & stages, const std::vector<int> & crit)
-  -> Result<void>
-{
-  for (std::size_t a = 0; a < stages.size(); ++a) {
-    for (std::size_t b = 0; b < stages.size(); ++b) {
-      if (a == b || crit[a] <= crit[b]) {
-        continue;
-      }
-      if (!is_rt(stages[a]) || !is_rt(stages[b]) || !share_a_cpu(stages[a], stages[b])) {
-        continue;
-      }
-      if (detail::lowest_priority(stages[a]) <= priority(stages[b])) {
-        return fail(
-          at(stages[a]) + " sits on a chain of criticality " + std::to_string(crit[a]) +
-          " and does not run above " + at(stages[b]) + " (criticality " + std::to_string(crit[b]) +
-          ") on a cpu they share. The more critical chain comes first on a shared cpu");
-      }
-    }
-  }
-  return {};
-}
-
-// A deadline stage runs its frames in the priorities below its own: its five levels, or capa_edf's
-// jobs and the one below them that capa_edf moves jobs through. Another stage there on a shared cpu
-// would run among those frames as if it had a deadline. Two deadline stages of different
-// priorities on a shared cpu are kept apart by the order rules already, and refused here if not.
-auto check_deadline_bands(const std::vector<Stage> & stages) -> Result<void>
-{
-  for (const Stage & s : stages) {
-    if (!by_deadline(s)) {
-      continue;
-    }
-    for (const Stage & t : stages) {
-      if (&t == &s || !is_rt(t) || same_levels(s, t) || !share_a_cpu(s, t)) {
-        continue;
-      }
-      const int low = detail::lowest_priority(s);
-      if (priority(t) >= low && priority(t) < priority(s)) {
-        return fail(
-          at(t) + " runs inside the band of " + at(s) +
-          " on a cpu they share. A stage with "
-          "deadline_ms runs its frames in the " +
-          std::to_string(kDeadlineBand - 1) +
-          " priorities below its own, which no other stage may take; give " +
-          detail::stage_name(t) + " a priority outside " + std::to_string(low) + " to " +
-          std::to_string(priority(s) - 1));
-      }
-    }
-  }
-  return {};
-}
-
-// Gives the workers of each chain with a deadline that deadline, the shortest where a stage sits on
-// several. A matched thread runs code capa cannot enter, so it keeps its one priority.
-auto set_deadlines(std::vector<Stage> & stages, const std::vector<Chain> & chains) -> Result<void>
-{
-  for (const Chain & chain : chains) {
-    if (chain.deadline.count() == 0) {
-      continue;
-    }
-    bool any = false;
-    for (auto i : chain.members) {
-      Stage & s = stages[i];
-      if (s.external || s.kind != Kind::Worker || !s.match.empty() || !is_rt(s)) {
-        continue;
-      }
-      if (s.opts.policy != Policy::Fifo) {
-        return fail(
-          "chain " + chain.name + " has deadline_ms, and " + detail::stage_name(s) +
-          " is rr: the timeslice would mix frames of one level. Use fifo");
-      }
-      if (s.opts.children == Children::Inherit) {
-        return fail(
-          "chain " + chain.name + " has deadline_ms, and " + detail::stage_name(s) +
-          " has children: inherit. A child would keep the priority of the moment it was started");
-      }
-      if (s.opts.priority < kDeadlineBand) {
-        return fail(
-          "chain " + chain.name + " has deadline_ms, which reserves the " +
-          std::to_string(kDeadlineBand - 1) + " priorities below " + at(s) + "; give it " +
-          std::to_string(kDeadlineBand) + " or more");
-      }
-      s.deadline = by_deadline(s) ? std::min(s.deadline, chain.deadline) : chain.deadline;
-      any = true;
-    }
-    if (!any) {
-      return fail(
-        "chain " + chain.name + " has deadline_ms, but no worker that capa sets to fifo to use it");
-    }
-  }
-  return {};
-}
-
-// On a shared cpu, levels order frames only among stages that have the same ones: the same
-// priority, and the same time to a level, so that comes from the longest deadline of them all.
-auto set_deadline_steps(std::vector<Stage> & stages, const std::vector<int> & crit) -> Result<void>
-{
-  for (std::size_t a = 0; a < stages.size(); ++a) {
-    for (std::size_t b = a + 1; b < stages.size(); ++b) {
-      const Stage & x = stages[a];
-      const Stage & y = stages[b];
-      if (
-        by_deadline(x) && by_deadline(y) && crit[a] == crit[b] && share_a_cpu(x, y) &&
-        priority(x) != priority(y)) {
-        return fail(
-          at(x) + " and " + at(y) +
-          " are ordered by their chains' deadline_ms on a cpu they share, so they need the same "
-          "priority");
-      }
-    }
-  }
-  std::vector<std::chrono::nanoseconds> longest;
-  longest.reserve(stages.size());
-  for (const Stage & s : stages) {
-    longest.emplace_back(s.deadline);
-  }
-  // Stages that meet on no cpu may both meet a third, hence the passes; each raises one or ends it.
-  for (bool raised = true; raised;) {
-    raised = false;
-    for (std::size_t a = 0; a < stages.size(); ++a) {
-      for (std::size_t b = 0; b < stages.size(); ++b) {
-        if (
-          longest[a] < longest[b] && same_levels(stages[a], stages[b]) &&
-          share_a_cpu(stages[a], stages[b])) {
-          longest[a] = longest[b];
-          raised = true;
-        }
-      }
-    }
-  }
-  for (std::size_t i = 0; i < stages.size(); ++i) {
-    stages[i].deadline_step = longest[i] / (2 * kDeadlineLevels);
-  }
-  return {};
-}
-
-// The stages set_deadline_steps links, numbered by component in file order, so every process that
-// loads the file numbers them alike, and the cpus each group pins.
-void set_deadline_groups(std::vector<Stage> & stages)
-{
-  int next = 0;
-  std::vector<std::size_t> todo;
-  std::vector<std::size_t> members;
-  for (std::size_t first = 0; first < stages.size(); ++first) {
-    if (!by_deadline(stages[first]) || stages[first].deadline_group >= 0) {
-      continue;
-    }
-    stages[first].deadline_group = next;
-    todo.assign(1, first);
-    members.assign(1, first);
-    while (!todo.empty()) {
-      const std::size_t a = todo.back();
-      todo.pop_back();
-      for (std::size_t b = 0; b < stages.size(); ++b) {
-        if (
-          stages[b].deadline_group < 0 && same_levels(stages[a], stages[b]) &&
-          share_a_cpu(stages[a], stages[b])) {
-          stages[b].deadline_group = next;
-          todo.push_back(b);
-          members.push_back(b);
-        }
-      }
-    }
-    std::vector<std::uint32_t> cpus;
-    bool any = false;
-    for (auto m : members) {
-      any = any || stages[m].opts.cpus.empty();
-      for (auto c : stages[m].opts.cpus) {
-        if (std::find(cpus.begin(), cpus.end(), c) == cpus.end()) {
-          cpus.push_back(c);
-        }
-      }
-    }
-    for (auto m : members) {
-      stages[m].deadline_group_cpus = any ? 0 : static_cast<int>(cpus.size());
-    }
-    ++next;
-  }
-}
-
-auto rt_worker(const Stage & s) -> bool
-{
-  return !s.external && s.kind == Kind::Worker && is_rt(s);
-}
-
-auto pinned_together(const Stage & a, const Stage & b) -> bool
-{
-  for (auto c : a.opts.cpus) {
-    if (std::find(b.opts.cpus.begin(), b.opts.cpus.end(), c) != b.opts.cpus.end()) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// SCHED_FIFO has no timeslice, so of two RT workers pinned to one core the first there holds it
-// until it blocks; splitting them into groups was meant to stop exactly that. It also breaks
-// nohz_full, whose condition is at most one runnable task. Refused only when a hard chain is
-// involved: under soft RT two RT threads on one core is ordinary Linux. Release threads are short
-// and block at once, so they do not count.
-auto check_cpu_exclusivity(const std::vector<Stage> & stages) -> Result<void>
-{
-  for (std::size_t i = 0; i < stages.size(); ++i) {
-    for (std::size_t j = i + 1; j < stages.size(); ++j) {
-      const Stage & a = stages[i];
-      const Stage & b = stages[j];
-      if (!rt_worker(a) || !rt_worker(b) || !pinned_together(a, b)) {
-        continue;
-      }
-      if (a.strict != Strictness::Hard && b.strict != Strictness::Hard) {
-        continue;
-      }
-      return fail(
-        "stages " + detail::stage_name(a) + " and " + detail::stage_name(b) +
-        " are both RT workers pinned to the same cpu. SCHED_FIFO has no timeslice, so one holds "
-        "the core until it blocks; a hard chain gets one RT worker per core. Give them separate "
-        "cpus, or declare the chain soft");
-    }
-  }
-  return {};
+  return detail::SpecHandle::spec(h);
 }
 
 }  // namespace
 
-auto Spec::load(const std::string & path) -> Result<Spec>
+auto detail::SpecHandle::spec(capa_spec * h) -> Spec
 {
-  // yaml-cpp reports through exceptions; none leaves this function.
-  YAML::Node root;
-  try {
-    root = YAML::LoadFile(path);
-  } catch (const std::exception & e) {
-    return fail("cannot read '" + path + "': " + e.what());
-  }
-  if (!root.IsMap()) {
-    return fail("'" + path + "' is not a mapping");
-  }
-
   Spec spec;
-  std::vector<Chain> chains;
-  std::vector<int> crit;
-  try {
-    if (root["chains"]) {
-      return fail("'" + path + "': chains moved under capa: (capa: {chains: ...})");
-    }
-    // orma's diagnostic rules may share the file under `orma`; capa does not read them.
-    if (auto r = reject_unknown_keys(root, {"capa", "orma"}, "the file root"); !r) {
-      return r.error();
-    }
-    const YAML::Node capa = root["capa"];
-    if (!capa || !capa.IsMap()) {
-      return fail("'" + path + "' has no capa mapping");
-    }
-    if (auto r = reject_unknown_keys(capa, {"chains"}, "capa"); !r) {
-      return r.error();
-    }
-    if (!capa["chains"] || !capa["chains"].IsMap()) {
-      return fail("'" + path + "' has no capa.chains mapping");
-    }
-    for (const auto & kv : capa["chains"]) {
-      Chain chain{kv.first.as<std::string>(), {}, {}};
-      const YAML::Node & body = kv.second;
-      if (!body.IsMap()) {
-        return fail("chain " + chain.name + " is not a mapping");
-      }
-      if (auto r = reject_unknown_keys(
-            body, {"target", "stages", "criticality", "deadline_ms"}, "chain " + chain.name);
-          !r) {
-        return r.error();
-      }
-      auto target = parse_target(body, chain.name);
-      if (!target) {
-        return target.error();
-      }
-      const Strictness strict = *target;
-      const int criticality = body["criticality"] ? body["criticality"].as<int>() : 0;
-      if (criticality < 0) {
-        return fail("chain " + chain.name + ": criticality must be 0 or more");
-      }
-      if (body["deadline_ms"]) {
-        chain.deadline = std::chrono::milliseconds(body["deadline_ms"].as<int>());
-        if (chain.deadline.count() <= 0) {
-          return fail("chain " + chain.name + ": deadline_ms must be more than 0");
-        }
-        if (strict == Strictness::Hard) {
-          return fail(
-            "chain " + chain.name +
-            " is hard, so each of its workers has a cpu to itself and deadline_ms has no other "
-            "stage to order it with; declare the chain soft or drop deadline_ms");
-        }
-      }
-      if (!body["stages"] || !body["stages"].IsSequence() || body["stages"].size() == 0) {
-        return fail("chain " + chain.name + " has no stages sequence");
-      }
-
-      for (const auto & n : body["stages"]) {
-        auto parsed = parse_stage(n, chain.name);
-        if (!parsed) {
-          return parsed.error();
-        }
-        Stage st = *std::move(parsed);
-        st.strict = strict;
-        auto dup = std::find_if(spec.stages_.begin(), spec.stages_.end(), [&](const Stage & s) {
-          return s.node == st.node && s.group == st.group && s.name == st.name;
-        });
-        if (dup == spec.stages_.end()) {
-          chain.members.push_back(spec.stages_.size());
-          crit.push_back(criticality);
-          spec.stages_.push_back(std::move(st));
-          continue;
-        }
-        // One stage on two chains is normal (a camera feeding control and logging). Two chains
-        // asking it to run differently is the conflict, and only a file holding both sees it.
-        if (!same_declaration(*dup, st)) {
-          return fail(
-            "stage " + detail::stage_name(st) + " is declared differently by chains " + dup->chain +
-            " and " + st.chain);
-        }
-        const auto index = static_cast<std::size_t>(dup - spec.stages_.begin());
-        if (strict == Strictness::Hard) {
-          dup->strict = Strictness::Hard;
-        }
-        crit[index] = std::max(crit[index], criticality);
-        chain.members.push_back(index);
-      }
-      chains.push_back(std::move(chain));
-    }
-  } catch (const YAML::Exception & e) {
-    return fail("'" + path + "': " + e.what());
+  if (h == nullptr) {
+    return spec;
   }
-
-  // Messages, the claims of this process, the records and the daemon all name a stage by how it
-  // is spelled, so two stages spelled alike would be taken for one.
-  std::map<std::string, const Stage *> spelled;
-  for (const Stage & st : spec.stages_) {
-    const auto [it, fresh] = spelled.emplace(detail::stage_name(st), &st);
-    if (fresh) {
-      continue;
+  spec.handle_ = std::make_shared<const SpecHandle>(h);
+  const std::size_t n = capa_spec_len(h);
+  spec.stages_.reserve(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    capa_stage s{};
+    if (!capa_spec_stage(h, i, &s)) {
+      break;
     }
-    auto which = [](const Stage & x) {
-      return "node " + x.node + (x.group.empty() ? " (default group)" : " group " + x.group);
-    };
-    return fail(
-      "two stages are both named " + it->first + ": " + which(*it->second) + " and " + which(st) +
-      "; rename one so each stage has its own name");
+    spec.stages_.push_back(ffi::from_stage(s));
   }
-
-  for (std::size_t i = 0; i < spec.stages_.size(); ++i) {
-    for (std::size_t j = i + 1; j < spec.stages_.size(); ++j) {
-      const Stage & a = spec.stages_[i];
-      const Stage & b = spec.stages_[j];
-      if (
-        a.holds.empty() || a.node != b.node || a.holds.subscription != b.holds.subscription ||
-        a.holds.service != b.holds.service) {
-        continue;
-      }
-      return fail(
-        "stages " + detail::stage_name(a) + " and " + detail::stage_name(b) +
-        " hold the same thing, so both would name one group");
+  for (std::size_t c = 0; c < capa_spec_chains(h); ++c) {
+    const std::size_t * items = nullptr;
+    std::size_t len = 0;
+    if (!capa_spec_chain(h, c, &items, &len)) {
+      break;
     }
-  }
-
-  if (auto r = set_deadlines(spec.stages_, chains); !r) {
-    return r.error();
-  }
-  if (auto r = set_deadline_steps(spec.stages_, crit); !r) {
-    return r.error();
-  }
-  set_deadline_groups(spec.stages_);
-  for (const auto & chain : chains) {
-    if (auto r = check_flow(spec.stages_, chain); !r) {
-      return r.error();
-    }
-    if (auto r = check_release(spec.stages_, chain); !r) {
-      return r.error();
-    }
-  }
-  if (auto r = check_criticality(spec.stages_, crit); !r) {
-    return r.error();
-  }
-  if (auto r = check_deadline_bands(spec.stages_); !r) {
-    return r.error();
-  }
-  if (auto r = check_cpu_exclusivity(spec.stages_); !r) {
-    return r.error();
-  }
-  for (auto & chain : chains) {
-    spec.chains_.push_back(std::move(chain.members));
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): len indices
+    spec.chains_.emplace_back(items, items + len);
   }
   return spec;
 }
 
+auto detail::handle(const Spec & spec) -> const SpecHandle *
+{
+  return spec.handle_.get();
+}
+
+auto Spec::load(const std::string & path) -> Result<Spec>
+{
+  capa_spec * h = nullptr;
+  const capa_status status = capa_spec_load(ffi::view(path), false, &h);
+  return adopt(status, h);
+}
+
 auto Spec::load() -> Result<Spec>
 {
-  const char * path = std::getenv("CAPA_SPEC");
-  if (path == nullptr || *path == '\0') {
-    return Spec{};
-  }
-  return load(path);
+  capa_spec * h = nullptr;
+  const capa_status status = capa_spec_load(capa_str{nullptr, 0}, true, &h);
+  return adopt(status, h);
 }
 
 auto Spec::find(const std::string & target, const std::string & group) const noexcept
   -> const Stage *
 {
-  const bool node = !target.empty() && target.front() == '/';
-  for (const auto & st : stages_) {
-    if (node ? (st.node == target && st.group == group) : (st.name == target && group.empty())) {
-      return &st;
-    }
-  }
-  return nullptr;
+  const std::size_t i = capa_spec_find(ffi::raw(*this), ffi::view(target), ffi::view(group));
+  return i < stages_.size() ? &stages_[i] : nullptr;
 }
 
 auto Spec::stage(const std::string & target, const std::string & group) const
   -> Result<const Stage *>
 {
-  const Stage * st = find(target, group);
-  if (st == nullptr) {
-    return fail(
-      "no stage '" + target + (group.empty() ? "" : "/" + group) +
-      "' in the spec; a label the file never names is a typo, and applying nothing would hide it");
+  std::size_t i = 0;
+  const capa_status status =
+    capa_spec_stage_index(ffi::raw(*this), ffi::view(target), ffi::view(group), &i);
+  if (status != CAPA_OK) {
+    return ffi::error(status);
   }
-  return st;
+  return &stages_.at(i);
 }
-
-namespace
-{
-auto holds_it(const GroupContent & g, const Holds & h) -> bool
-{
-  const auto & names = h.subscription.empty() ? g.services : g.subscriptions;
-  const auto & name = h.subscription.empty() ? h.service : h.subscription;
-  return std::find(names.begin(), names.end(), name) != names.end();
-}
-}  // namespace
 
 auto Spec::declared(const std::string & node, const std::vector<GroupContent> & groups) const
   -> Result<std::vector<const Stage *>>
 {
-  std::vector<const Stage *> out(groups.size(), nullptr);
-  for (const Stage & st : stages_) {
-    if (st.node != node || st.external || !st.match.empty()) {
-      continue;
+  std::vector<std::vector<capa_str>> subscriptions(groups.size());
+  std::vector<std::vector<capa_str>> services(groups.size());
+  std::vector<capa_group_content> views;
+  views.reserve(groups.size());
+  for (std::size_t g = 0; g < groups.size(); ++g) {
+    for (const auto & s : groups[g].subscriptions) {
+      subscriptions[g].push_back(ffi::view(s));
     }
-    if (st.holds.empty() && !st.group.empty()) {
-      continue;
+    for (const auto & s : groups[g].services) {
+      services[g].push_back(ffi::view(s));
     }
-    std::vector<std::size_t> hit;
-    for (std::size_t g = 0; g < groups.size(); ++g) {
-      const bool mine = st.holds.empty() ? groups[g].is_default : holds_it(groups[g], st.holds);
-      if (mine) {
-        hit.push_back(g);
-      }
-    }
-    if (hit.size() > 1) {
-      return fail(
-        "stage " + detail::stage_name(st) + " names " + std::to_string(hit.size()) +
-        " callback groups of " + node + "; refusing to guess");
-    }
-    if (hit.empty()) {
-      continue;
-    }
-    if (out[hit[0]] != nullptr) {
-      return fail(
-        "stages " + detail::stage_name(*out[hit[0]]) + " and " + detail::stage_name(st) +
-        " both name one callback group of " + node + "; one group is one thread");
-    }
-    out[hit[0]] = &st;
+    views.push_back(
+      {groups[g].is_default, subscriptions[g].data(), subscriptions[g].size(), services[g].data(),
+       services[g].size()});
+  }
+  std::vector<std::size_t> found(groups.size(), CAPA_NONE);
+  const capa_status status =
+    capa_spec_declared(ffi::raw(*this), ffi::view(node), views.data(), views.size(), found.data());
+  if (status != CAPA_OK) {
+    return ffi::error(status);
+  }
+  std::vector<const Stage *> out;
+  out.reserve(found.size());
+  for (const std::size_t i : found) {
+    out.push_back(i < stages_.size() ? &stages_[i] : nullptr);
   }
   return out;
 }
 
 auto Spec::external() const -> std::vector<const Stage *>
 {
+  std::vector<std::size_t> found(stages_.size());
+  found.resize(capa_spec_external(ffi::raw(*this), found.data()));
   std::vector<const Stage *> out;
-  for (const auto & st : stages_) {
-    if (st.external) {
-      out.push_back(&st);
-    }
+  out.reserve(found.size());
+  for (const std::size_t i : found) {
+    out.push_back(&stages_.at(i));
   }
   return out;
 }

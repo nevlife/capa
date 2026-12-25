@@ -1,11 +1,12 @@
 //! Preflight, the counters and the host's layers (`capa_core::preflight`, `capa_core::counters`).
 
-use crate::status::{capa_status, capa_str, items, owned, status_of, text};
+use crate::spec::{capa_spec, spec};
+use crate::status::{capa_status, capa_str, owned, status_of, text};
 use crate::types::{
     capa_options, capa_report, capa_stage, capa_thread_state, options, report, stage, thread_state,
 };
 use capa_core::host::Fs;
-use capa_core::{Error, Report, Spec, Strictness, preflight};
+use capa_core::{Error, Report, Strictness, preflight};
 use std::ffi::c_char;
 use std::time::Duration;
 
@@ -46,41 +47,19 @@ pub unsafe extern "C" fn capa_host_preflight(
     unsafe { put(out, rep) }
 }
 
-/// preflight(spec) under `root`. Chain `c` is `chain_lens[c]` indices into `stages`, the chains
-/// one after another in `chain_items`.
+/// preflight(spec) under `root`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_host_preflight_spec(
     root: capa_str,
-    stages: *const capa_stage,
-    n: usize,
-    chain_items: *const usize,
-    chain_lens: *const usize,
-    nchains: usize,
+    s: *const capa_spec,
     out: *mut *mut capa_report,
 ) -> capa_status {
-    let mut spec = Spec::default();
-    // SAFETY: the caller passes `n` valid stages at `stages`.
-    for s in unsafe { items(stages, n) } {
-        // SAFETY: as above.
-        match unsafe { stage(s) } {
-            Ok(st) => spec.stages.push(st),
-            Err(e) => return status_of(&e),
-        }
-    }
-    // SAFETY: the caller passes `nchains` lengths, and as many indices as they add up to.
-    let lens = unsafe { items(chain_lens, nchains) };
-    let total = lens.iter().sum();
-    // SAFETY: as above.
-    let mut rest = unsafe { items(chain_items, total) };
-    for &len in lens {
-        let (chain, after) = rest.split_at(len);
-        spec.chains.push(chain.to_vec());
-        rest = after;
-    }
     // SAFETY: `root` views valid bytes.
     let fs = Fs::new(&unsafe { text(root) });
+    // SAFETY: `s` is NULL or live.
+    let spec = unsafe { spec(s) };
     // SAFETY: `out` is valid for a write.
-    unsafe { put(out, preflight::preflight_spec(&fs, &spec)) }
+    unsafe { put(out, preflight::preflight_spec(&fs, spec)) }
 }
 
 /// What `verify()` reads from /proc about thread `tid` in state `*st`, under `root`.

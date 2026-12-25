@@ -15,6 +15,16 @@ pub enum Policy {
 }
 
 impl Policy {
+    /// How messages name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Other => "SCHED_OTHER",
+            Self::Fifo => "SCHED_FIFO",
+            Self::RoundRobin => "SCHED_RR",
+        }
+    }
+
     pub fn is_rt(self) -> bool {
         matches!(self, Self::Fifo | Self::RoundRobin)
     }
@@ -51,6 +61,40 @@ pub struct Options {
     pub cpus: Vec<u32>,
     /// Takes effect only with Fifo/RoundRobin.
     pub children: Children,
+}
+
+/// Matches glibc `CPU_SETSIZE`.
+pub const MAX_CPUS: u32 = 1024;
+
+impl Options {
+    pub fn validate(&self) -> crate::Result<()> {
+        let invalid = |why: String| Err(crate::Error::invalid(format!("capa: {why}")));
+        let rt = self.policy.is_rt();
+        let name = self.policy.name();
+        if rt && !(1..=99).contains(&self.priority) {
+            return invalid(format!(
+                "{name} needs priority 1..99, got {}",
+                self.priority
+            ));
+        }
+        if !rt && self.priority != 0 {
+            return invalid(format!(
+                "priority {} with policy {name} would be ignored; set policy=Fifo or RoundRobin, \
+                 or drop the priority",
+                self.priority
+            ));
+        }
+        if !rt && self.children == Children::Inherit {
+            return invalid(format!(
+                "children=inherit with policy {name} would be ignored; only an RT policy passes \
+                 anything on to children"
+            ));
+        }
+        if let Some(c) = self.cpus.iter().find(|&&c| c >= MAX_CPUS) {
+            return invalid(format!("cpu id {c} exceeds the kernel set size {MAX_CPUS}"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -201,7 +245,7 @@ impl Holds {
 }
 
 /// C++ `capa::Stage`; the fields mean what its comments say.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stage {
     pub node: String,
     pub group: String,
@@ -222,6 +266,29 @@ pub struct Stage {
     pub deadline_group: i32,
     pub deadline_group_cpus: i32,
     pub chain: String,
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        Self {
+            node: String::new(),
+            group: String::new(),
+            holds: Holds::default(),
+            name: String::new(),
+            kind: Kind::Worker,
+            external: false,
+            expect_priority: 0,
+            matcher: Match::default(),
+            children_cpus: Vec::new(),
+            opts: Options::default(),
+            strict: Strictness::Soft,
+            deadline_ms: 0,
+            deadline_step_ns: 0,
+            deadline_group: -1,
+            deadline_group_cpus: 0,
+            chain: String::new(),
+        }
+    }
 }
 
 /// Five levels over half the longest deadline were as good as 30 in simulation.

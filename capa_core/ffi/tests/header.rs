@@ -152,6 +152,7 @@ fn a_c_compiler_lays_the_structs_out_as_rust_does() {
         ("CAPA_FAILED", capa_status::CAPA_FAILED as u64),
         ("CAPA_SYSTEM", capa_status::CAPA_SYSTEM as u64),
         ("CAPA_WRITER_BIND", u64::from(CAPA_WRITER_BIND)),
+        ("CAPA_NONE", CAPA_NONE as u64),
         ("CAPA_WRITER_DAEMON", u64::from(CAPA_WRITER_DAEMON)),
     ];
     let mut src = String::from("#include <stddef.h>\n#include \"capa_ffi.h\"\n");
@@ -172,7 +173,7 @@ fn a_c_compiler_lays_the_structs_out_as_rust_does() {
         }
     }
     for (name, value) in consts {
-        let _ = writeln!(src, "_Static_assert({name} == {value}, \"{name}\");");
+        let _ = writeln!(src, "_Static_assert({name} == {value}u, \"{name}\");");
     }
     let out = std::env::temp_dir().join(format!("capa_ffi_header_{}", std::process::id()));
     std::fs::create_dir_all(&out).expect("a scratch directory");

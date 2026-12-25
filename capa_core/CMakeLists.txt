@@ -4,7 +4,7 @@ project(capa_core VERSION 0.0.0 LANGUAGES CXX)
 # capa_core is the ROS-free core: thread scheduling and the chain declaration file. The logic is the
 # Rust crate core/, reached through the C ABI of ffi/ (libcapa_ffi.so, ffi/include/capa_ffi.h); the
 # C++17 library here wraps it.
-#   - standalone:  cmake -S . -B build   (needs rustup and libyaml-cpp-dev; exports
+#   - standalone:  cmake -S . -B build   (needs rustup; exports
 #                  find_package(capa_core))
 #   - colcon:      built as an ament_cmake package inside a ROS 2 workspace
 
@@ -20,18 +20,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(ament_cmake QUIET)
 find_package(Threads REQUIRED)
-# Under ament the vendor package points yaml-cpp_DIR at the copy ROS ships; standalone it is the
-# system libyaml-cpp-dev.
-if(ament_cmake_FOUND)
-  find_package(yaml_cpp_vendor REQUIRED)
-endif()
-find_package(yaml-cpp REQUIRED)
-# Jazzy's yaml-cpp config exports the namespaced target; Humble's (0.7) exports the bare one.
-if(TARGET yaml-cpp::yaml-cpp)
-  set(CAPA_YAML_CPP_TARGET yaml-cpp::yaml-cpp)
-else()
-  set(CAPA_YAML_CPP_TARGET yaml-cpp)
-endif()
 include(GNUInstallDirs)
 
 # thread / address / undefined. TSan is the one that matters here: the stage claims are a mutex
@@ -87,7 +75,6 @@ add_library(capa_core
   src/record.cpp
   src/rt.cpp
   src/spec.cpp)
-target_link_libraries(capa_core PRIVATE ${CAPA_YAML_CPP_TARGET})
 # One copy of the core per process, however many libraries link this archive: the stage claims, the
 # records and the deadline counts are per process. capa_core::ffi is cmake/capa_core-extras.cmake's.
 target_link_libraries(capa_core PUBLIC
@@ -137,9 +124,6 @@ if(ament_cmake_FOUND)
     INCLUDES DESTINATION include)
   ament_export_targets(export_capa_core HAS_LIBRARY_TARGET)
   ament_export_include_directories(include)
-  # A static library's PRIVATE link still lands in the exported interface, so a consumer needs
-  # the yaml-cpp target findable at its own configure.
-  ament_export_dependencies(yaml_cpp_vendor yaml-cpp)
 
   if(BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)

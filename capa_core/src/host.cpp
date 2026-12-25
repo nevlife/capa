@@ -111,21 +111,8 @@ void preflight_into(
 
 auto preflight_spec(const Fs & fs, const Spec & spec) -> Report
 {
-  std::vector<capa_stage> stages;
-  stages.reserve(spec.stages().size());
-  for (const Stage & s : spec.stages()) {
-    stages.push_back(ffi::stage(s));
-  }
-  std::vector<std::size_t> items;
-  std::vector<std::size_t> lens;
-  for (const auto & chain : detail::chains(spec)) {
-    items.insert(items.end(), chain.begin(), chain.end());
-    lens.push_back(chain.size());
-  }
   capa_report * r = nullptr;
-  ffi::expect_ok(capa_host_preflight_spec(
-    ffi::view(fs.root()), stages.data(), stages.size(), items.data(), lens.data(), lens.size(),
-    &r));
+  ffi::expect_ok(capa_host_preflight_spec(ffi::view(fs.root()), ffi::raw(spec), &r));
   Report rep;
   ffi::append(rep, r);
   return rep;
