@@ -226,8 +226,7 @@ TEST_F(DeadlineHook, AJoinRunsByItsOldestStamp)
   auto pb = imu_pub("join_b");
   flux::Subscription a(*node(), topic("join_a"), 4, nullptr, {}, Imu::kFingerprint);
   flux::Subscription b(*node(), topic("join_b"), 4, nullptr, {}, Imu::kFingerprint);
-  flux::Join join(
-    {&a, &b}, [this](std::vector<flux::Frame> &) { record(capa::current().priority); });
+  flux::Join join({a, b}, [this](std::vector<flux::Frame> &) { record(capa::current().priority); });
   flux::PartitionedExecutor ex;
   ex.add(join, group());
   ex.add_node(node());
@@ -252,9 +251,8 @@ TEST_F(DeadlineHook, AJoinsLatestInputDoesNotSetTheAge)
   flux::Subscription a(*node(), topic("latest_a"), 4, nullptr, {}, Imu::kFingerprint);
   flux::Subscription pose(*node(), topic("latest_p"), 4, nullptr, {}, Imu::kFingerprint);
   flux::JoinOptions o;
-  o.latest = {&pose};
-  flux::Join join(
-    {&a}, [this](std::vector<flux::Frame> &) { record(capa::current().priority); }, o);
+  o.latest = {pose};
+  flux::Join join({a}, [this](std::vector<flux::Frame> &) { record(capa::current().priority); }, o);
   flux::PartitionedExecutor ex;
   ex.add(join, group());
   ex.add_node(node());

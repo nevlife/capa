@@ -32,7 +32,7 @@ def _deadline_hook(node, stage):
         oldest = None
         for f in frames[: len(frames) - latest]:
             if f is not None:
-                oldest = _oldest_stamp(oldest, f.stamp_ns())
+                oldest = _oldest_stamp(oldest, f.stamp_ns)
         with _StampScope(oldest, clock.now().nanoseconds) as scope:
             if scope.first_unstamped:
                 logger.warning(

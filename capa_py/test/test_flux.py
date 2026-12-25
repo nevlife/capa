@@ -586,8 +586,7 @@ def test_a_joins_latest_input_does_not_set_the_age(node, deadline_stage, Imu):  
     at = []
     group = MutuallyExclusiveCallbackGroup()
     ex = flux.PartitionedExecutor()
-    options = flux.JoinOptions(latest=[pose])
-    ex.add(flux.Join([a], lambda _f: at.append(capa.current().priority), options), group)
+    ex.add(flux.Join([a], lambda _f: at.append(capa.current().priority), latest=[pose]), group)
     capa.flux.bind(ex, node, group, "work")
     before = capa.flux.unstamped(deadline_stage)
     spun = _Spun(ex, [a, pose])
