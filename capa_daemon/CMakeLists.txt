@@ -1,12 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(capa_daemon VERSION 0.0.0 LANGUAGES CXX)
 
-# capad is a Rust crate built by cargo. capa_core stays the one parser and judge; the crate reaches
-# it through a cxx bridge (src/ffi.rs, src/bridge.cpp). CMake resolves capa_core and what its static
-# archive needs, hands the list to cargo, and installs what cargo built.
+# capad is a Rust crate built by cargo. capa's core stays the one parser and judge; the crate uses
+# its Rust crate (capa_core/core) as a path dependency. CMake runs cargo and installs what it built.
 
 find_package(ament_cmake REQUIRED)
-find_package(capa_core REQUIRED)
 
 # rustup's cargo, which reads rust-toolchain.toml. A distribution cargo ignores that file and is
 # usually too old for the edition.
@@ -21,9 +19,7 @@ if(NOT CARGO)
 endif()
 
 set(CARGO_DIR ${CMAKE_CURRENT_BINARY_DIR}/cargo)
-set(CARGO_ENV
-  CARGO_TARGET_DIR=${CARGO_DIR}
-  CAPA_CORE_LINK=$<TARGET_LINKER_FILE:capa_core::capa_core>)
+set(CARGO_ENV CARGO_TARGET_DIR=${CARGO_DIR})
 
 # Always runs; cargo decides what is out of date. The toolchain file is found from the working
 # directory, not from --manifest-path. MAKEFLAGS and MFLAGS name make's jobserver pipes, which a custom
@@ -35,12 +31,6 @@ add_custom_target(capad ALL
   COMMENT "cargo build capad")
 install(PROGRAMS ${CARGO_DIR}/release/capad DESTINATION bin)
 install(FILES systemd/capad.service DESTINATION share/${PROJECT_NAME}/systemd)
-
-# Never built: it gives clang-tidy a compile command for the C++ half of the bridge. The headers
-# cxx generates are under ${CARGO_DIR}/cxxbridge once cargo has run.
-add_library(capad_bridge_tidy OBJECT EXCLUDE_FROM_ALL src/bridge.cpp)
-target_include_directories(capad_bridge_tidy PRIVATE src ${CARGO_DIR}/cxxbridge)
-target_link_libraries(capad_bridge_tidy PRIVATE capa_core::capa_core)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_test REQUIRED)

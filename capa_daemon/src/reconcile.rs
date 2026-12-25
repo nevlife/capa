@@ -8,9 +8,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cxx::UniquePtr;
-
-use crate::ffi::{self, Binding, HeldStage, Match, Spec, Stage, Task, ThreadState};
+use crate::capa::{self, Binding, HeldStage, Match, Spec, Stage, Task, ThreadState};
 use crate::procevents::Event;
 use crate::state;
 
@@ -161,7 +159,7 @@ struct Moved {
 }
 
 pub struct Reconciler {
-    spec: UniquePtr<Spec>,
+    spec: Spec,
     stages: Vec<Stage>,
     roots: Roots,
     owned: BTreeMap<String, Owned>,
@@ -175,13 +173,13 @@ pub struct Reconciler {
 }
 
 impl Reconciler {
-    pub fn load(path: &str) -> Result<Self, cxx::Exception> {
+    pub fn load(path: &str) -> Result<Self, capa::Error> {
         Self::with_roots(path, Roots::default())
     }
 
-    pub fn with_roots(path: &str, roots: Roots) -> Result<Self, cxx::Exception> {
-        let spec = ffi::load(path)?;
-        let stages = ffi::stages(&spec);
+    pub fn with_roots(path: &str, roots: Roots) -> Result<Self, capa::Error> {
+        let spec = capa::load(path)?;
+        let stages = capa::stages(&spec);
         let comms = stages
             .iter()
             .flat_map(|s| [s.matcher.process.as_str(), s.matcher.thread.as_str()])
@@ -243,7 +241,7 @@ impl Reconciler {
         let gone = self
             .owned
             .values()
-            .any(|o| ffi::task_starttime(o.pid, o.tid) != o.start);
+            .any(|o| capa::task_starttime(o.pid, o.tid) != o.start);
         self.pass_over(gone)
     }
 
@@ -253,9 +251,9 @@ impl Reconciler {
             let cmdlines = self.any_stage(|m| !m.arg.is_empty());
             Snapshot::read(&self.roots, cmdlines)
         });
-        let held = ffi::held_stages();
+        let held = capa::held_stages();
         self.moved
-            .retain(|task, m| ffi::task_starttime(m.pid, task.tid) == task.start);
+            .retain(|task, m| capa::task_starttime(m.pid, task.tid) == task.start);
         for (index, st) in self.stages.clone().iter().enumerate() {
             if st.external {
                 continue;
@@ -280,7 +278,7 @@ impl Reconciler {
                 })
             })
             .collect();
-        let why = ffi::record(&mine);
+        let why = capa::record(&mine);
         if !why.is_empty() {
             let state = format!("not written ({why}); capa status cannot see these stages");
             self.note(&mut out, "record", state);
@@ -297,7 +295,7 @@ impl Reconciler {
         for (task, m) in std::mem::take(&mut self.moved) {
             out.push(move_back(task, &m));
         }
-        ffi::record(&[]);
+        capa::record(&[]);
         self.save(&mut out);
         out
     }
@@ -478,7 +476,7 @@ impl Reconciler {
                 return self.note(out, key, state);
             }
         };
-        let start = ffi::task_starttime(pid, tid);
+        let start = capa::task_starttime(pid, tid);
         if self
             .owned
             .get(key)
@@ -486,7 +484,7 @@ impl Reconciler {
         {
             self.release(key, out);
         }
-        let refusal = ffi::refusal(&self.spec, index, tid);
+        let refusal = capa::refusal(&self.spec, index, tid);
         if !refusal.is_empty() {
             self.release(key, out);
             let state = format!("refused by preflight, not set:\n{refusal}");
@@ -494,7 +492,7 @@ impl Reconciler {
         }
         let fresh = !self.owned.contains_key(key);
         if fresh {
-            let original = match ffi::observe(tid) {
+            let original = match capa::observe(tid) {
                 Ok(s) => s,
                 Err(e) => return self.note(out, key, format!("cannot read {}: {e}", at(pid, tid))),
             };
@@ -516,11 +514,11 @@ impl Reconciler {
             };
             self.owned.insert(key.clone(), o);
         }
-        if ffi::drift(&self.spec, index, tid).is_empty() {
+        if capa::drift(&self.spec, index, tid).is_empty() {
             return self.note(out, key, format!("set on {}", at(pid, tid)));
         }
-        let state = match ffi::apply(&self.spec, index, tid) {
-            Ok(()) if ffi::task_starttime(pid, tid) != start => {
+        let state = match capa::apply(&self.spec, index, tid) {
+            Ok(()) if capa::task_starttime(pid, tid) != start => {
                 self.owned.remove(key);
                 format!(
                     "tid {tid} ended while being set; whatever reuses it may now carry the stage"
@@ -547,13 +545,13 @@ impl Reconciler {
                 "asked by {askers} threads; one stage declares one thread, so none is set"
             );
         }
-        let refusal = ffi::refusal(&self.spec, index, b.tid);
+        let refusal = capa::refusal(&self.spec, index, b.tid);
         if !refusal.is_empty() {
             return format!("asked to set it, refused by preflight, not set:\n{refusal}");
         }
-        let start = ffi::task_starttime(b.pid, b.tid);
-        match ffi::apply(&self.spec, index, b.tid) {
-            Ok(()) if ffi::task_starttime(b.pid, b.tid) != start => format!(
+        let start = capa::task_starttime(b.pid, b.tid);
+        match capa::apply(&self.spec, index, b.tid) {
+            Ok(()) if capa::task_starttime(b.pid, b.tid) != start => format!(
                 "tid {} ended while being set; whatever reuses it may now carry the stage",
                 b.tid
             ),
@@ -572,7 +570,7 @@ impl Reconciler {
             if b.node != st.node || b.group != st.group || b.name != st.name {
                 continue;
             }
-            let drift = ffi::drift(&self.spec, index, b.tid);
+            let drift = capa::drift(&self.spec, index, b.tid);
             let state = if drift.is_empty() {
                 "runs as declared".to_owned()
             } else if h.ask {
@@ -596,7 +594,7 @@ impl Reconciler {
             }
             let tasks = self.roots.proc.join(b.pid.to_string()).join("task");
             for tid in numeric_entries(&tasks) {
-                let start = ffi::task_starttime(b.pid, tid);
+                let start = capa::task_starttime(b.pid, tid);
                 let task = Task { tid, start };
                 if start == 0 || h.earlier.contains(&task) {
                     continue;
@@ -605,7 +603,7 @@ impl Reconciler {
                     self.moved.remove(&task); // it holds a stage of its own now
                     continue;
                 }
-                let Ok(ts) = ffi::observe(tid) else {
+                let Ok(ts) = capa::observe(tid) else {
                     continue;
                 };
                 if self.moved.get(&task).is_some_and(|m| m.stage == st.key) {
@@ -618,8 +616,8 @@ impl Reconciler {
                     // A reset child still carries the affinity it inherited: the stage's cpus.
                     continue;
                 }
-                let line = match ffi::move_to(tid, &st.children_cpus) {
-                    Ok(()) if ffi::task_starttime(b.pid, tid) != start => {
+                let line = match capa::move_to(tid, &st.children_cpus) {
+                    Ok(()) if capa::task_starttime(b.pid, tid) != start => {
                         format!("{}: tid {tid} ended while being moved", st.key)
                     }
                     Ok(()) => {
@@ -639,10 +637,10 @@ impl Reconciler {
 }
 
 fn put_back(key: &str, o: &Owned) -> String {
-    if ffi::task_starttime(o.pid, o.tid) != o.start {
+    if capa::task_starttime(o.pid, o.tid) != o.start {
         return format!("{key}: thread gone, nothing to put back");
     }
-    match ffi::put_back(o.tid, &o.original) {
+    match capa::put_back(o.tid, &o.original) {
         Ok(()) => format!("{key}: put back on {}", at(o.pid, o.tid)),
         Err(e) => format!("{key}: cannot put back {}: {e}", at(o.pid, o.tid)),
     }
@@ -650,10 +648,10 @@ fn put_back(key: &str, o: &Owned) -> String {
 
 fn move_back(task: Task, m: &Moved) -> String {
     let child = at(m.pid, task.tid);
-    if ffi::task_starttime(m.pid, task.tid) != task.start {
+    if capa::task_starttime(m.pid, task.tid) != task.start {
         return format!("{}: child {child} gone, nothing to move back", m.stage);
     }
-    match ffi::move_to(task.tid, &m.original) {
+    match capa::move_to(task.tid, &m.original) {
         Ok(()) => format!("{}: moved child {child} back to {:?}", m.stage, m.original),
         Err(e) => format!("{}: cannot move child {child} back: {e}", m.stage),
     }

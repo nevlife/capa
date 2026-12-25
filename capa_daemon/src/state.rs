@@ -7,14 +7,12 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
-use crate::ffi;
+use crate::capa;
 
 const NAME: &str = "capad.state";
 
 fn dir() -> Result<PathBuf, String> {
-    ffi::daemon_dir()
-        .map(PathBuf::from)
-        .map_err(|e| e.what().to_owned())
+    capa::daemon_dir().map(PathBuf::from).map_err(|e| e.what)
 }
 
 /// Replace the file whole: written aside, then renamed over it.

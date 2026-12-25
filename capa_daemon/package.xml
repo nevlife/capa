@@ -4,7 +4,7 @@
   <name>capa_daemon</name>
   <version>0.0.0</version>
   <description>
-    capad (Rust, on capa_core through a cxx bridge): sets the threads a chain file matches by name
+    capad (Rust, on capa_core's Rust crate): sets the threads a chain file matches by name
     (interrupt threads, library threads), moves reset children off their stage's cpus, reports
     drift, and records what it holds so `capa status` sees it. ROS-free.
   </description>

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use capad::ffi::{self, Match};
+use capad::capa::{self, Match};
 use capad::procevents::{Event, ProcEvents};
 use capad::reconcile::{Reconciler, Roots, find_threads};
 
@@ -25,7 +25,7 @@ fn serial() -> MutexGuard<'static, ()> {
 }
 
 fn cpus() -> Vec<u32> {
-    ffi::observe(ffi::this_tid()).unwrap().cpus
+    capa::observe(capa::this_tid()).unwrap().cpus
 }
 
 fn self_comm() -> String {
@@ -87,7 +87,7 @@ impl Target {
             .name(name.to_owned())
             .spawn(move || {
                 setup();
-                tx.send(ffi::this_tid()).unwrap();
+                tx.send(capa::this_tid()).unwrap();
                 while !flag.load(Ordering::Relaxed) {
                     thread::sleep(Duration::from_millis(1));
                 }
@@ -129,11 +129,11 @@ fn sets_the_one_thread_a_stage_matches() {
     let lines = rec.pass();
     assert!(contains(&lines, "tgt: set on pid"), "{lines:?}");
     assert_eq!(
-        ffi::observe(target.tid).unwrap().cpus,
+        capa::observe(target.tid).unwrap().cpus,
         [*all.last().unwrap()]
     );
     assert!(
-        ffi::bindings()
+        capa::bindings()
             .iter()
             .any(|b| b.name == "tgt" && b.tid == target.tid),
         "capa status would not see the stage the daemon set: {lines:?}"
@@ -147,14 +147,14 @@ fn refuses_to_guess_between_two_threads() {
     let all = cpus();
     let a = Target::new("capad_t_twin");
     let _b = Target::new("capad_t_twin");
-    let before = ffi::observe(a.tid).unwrap().cpus;
+    let before = capa::observe(a.tid).unwrap().cpus;
     let f = SpecFile::new(&match_spec("capad_t_twin", *all.last().unwrap()));
     let mut rec = Reconciler::load(&f.path).unwrap();
 
     let lines = rec.pass();
     assert!(contains(&lines, "matches 2 threads"), "{lines:?}");
     assert_eq!(
-        ffi::observe(a.tid).unwrap().cpus,
+        capa::observe(a.tid).unwrap().cpus,
         before,
         "one of two was set anyway"
     );
@@ -170,22 +170,22 @@ fn puts_a_drifted_thread_back_and_restores_on_stop() {
     }
     let last = *all.last().unwrap();
     let target = Target::new("capad_t_drift");
-    let original = ffi::observe(target.tid).unwrap().cpus;
+    let original = capa::observe(target.tid).unwrap().cpus;
     let f = SpecFile::new(&match_spec("capad_t_drift", last));
     let mut rec = Reconciler::load(&f.path).unwrap();
     rec.pass();
 
-    ffi::move_to(target.tid, &[all[0]]).unwrap(); // somebody else moves it
+    capa::move_to(target.tid, &[all[0]]).unwrap(); // somebody else moves it
     rec.pass();
     assert_eq!(
-        ffi::observe(target.tid).unwrap().cpus,
+        capa::observe(target.tid).unwrap().cpus,
         [last],
         "the daemon owns a matched stage and must put it back"
     );
 
     let lines = rec.restore();
     assert!(contains(&lines, "put back"), "{lines:?}");
-    assert_eq!(ffi::observe(target.tid).unwrap().cpus, original);
+    assert_eq!(capa::observe(target.tid).unwrap().cpus, original);
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn a_reload_keeps_what_still_matches_and_puts_back_the_rest() {
     let last = *cpus().last().unwrap();
     let _kept = Target::new("capad_t_keep");
     let dropped = Target::new("capad_t_drop");
-    let original = ffi::observe(dropped.tid).unwrap().cpus;
+    let original = capa::observe(dropped.tid).unwrap().cpus;
     let comm = self_comm();
     let stage = |name: &str| {
         format!(
@@ -215,7 +215,7 @@ fn a_reload_keeps_what_still_matches_and_puts_back_the_rest() {
         !contains(&lines, "keep:"),
         "a stage still in the file was dropped in between"
     );
-    assert_eq!(ffi::observe(dropped.tid).unwrap().cpus, original);
+    assert_eq!(capa::observe(dropped.tid).unwrap().cpus, original);
     newer.restore();
 }
 
@@ -229,14 +229,14 @@ fn a_preflight_refusal_sets_nothing() {
          priority: 99\n",
         self_comm()
     ));
-    if ffi::refusal(&ffi::load(&f.path).unwrap(), 0, target.tid).is_empty() {
+    if capa::refusal(&capa::load(&f.path).unwrap(), 0, target.tid).is_empty() {
         eprintln!("skipped: capa-cap:rtprio this host grants priority 99");
         return;
     }
     let mut rec = Reconciler::load(&f.path).unwrap();
     let lines = rec.pass();
     assert!(contains(&lines, "refused by preflight"), "{lines:?}");
-    assert_ne!(ffi::observe(target.tid).unwrap().policy, libc::SCHED_FIFO);
+    assert_ne!(capa::observe(target.tid).unwrap().policy, libc::SCHED_FIFO);
 }
 
 // A matched stage is the daemon's only while it names exactly one thread. When the match goes
@@ -246,27 +246,27 @@ fn a_matched_thread_goes_back_when_the_match_is_lost() {
     let _serial = serial();
     let last = *cpus().last().unwrap();
     let a = Target::new("capad_t_lose");
-    let original = ffi::observe(a.tid).unwrap().cpus;
+    let original = capa::observe(a.tid).unwrap().cpus;
     let f = SpecFile::new(&match_spec("capad_t_lose", last));
     let mut rec = Reconciler::load(&f.path).unwrap();
     rec.pass();
-    assert_eq!(ffi::observe(a.tid).unwrap().cpus, [last]);
+    assert_eq!(capa::observe(a.tid).unwrap().cpus, [last]);
 
     let b = Target::new("capad_t_lose");
     let lines = rec.pass();
     assert!(contains(&lines, "refusing to guess"), "{lines:?}");
     assert_eq!(
-        ffi::observe(a.tid).unwrap().cpus,
+        capa::observe(a.tid).unwrap().cpus,
         original,
         "an ambiguous match left the thread set before on the stage's cpus"
     );
 
     a.rename("capad_t_gone");
     rec.pass();
-    assert_eq!(ffi::observe(b.tid).unwrap().cpus, [last]);
+    assert_eq!(capa::observe(b.tid).unwrap().cpus, [last]);
     rec.restore();
-    assert_eq!(ffi::observe(a.tid).unwrap().cpus, original);
-    assert_eq!(ffi::observe(b.tid).unwrap().cpus, original);
+    assert_eq!(capa::observe(a.tid).unwrap().cpus, original);
+    assert_eq!(capa::observe(b.tid).unwrap().cpus, original);
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn a_matched_thread_goes_back_when_the_match_moves_to_another() {
     let _serial = serial();
     let last = *cpus().last().unwrap();
     let a = Target::new("capad_t_move");
-    let original = ffi::observe(a.tid).unwrap().cpus;
+    let original = capa::observe(a.tid).unwrap().cpus;
     let f = SpecFile::new(&match_spec("capad_t_move", last));
     let mut rec = Reconciler::load(&f.path).unwrap();
     rec.pass();
@@ -283,10 +283,10 @@ fn a_matched_thread_goes_back_when_the_match_moves_to_another() {
     let b = Target::new("capad_t_move");
     let lines = rec.pass();
     assert!(contains(&lines, "put back"), "{lines:?}");
-    assert_eq!(ffi::observe(a.tid).unwrap().cpus, original);
-    assert_eq!(ffi::observe(b.tid).unwrap().cpus, [last]);
+    assert_eq!(capa::observe(a.tid).unwrap().cpus, original);
+    assert_eq!(capa::observe(b.tid).unwrap().cpus, [last]);
     rec.restore();
-    assert_eq!(ffi::observe(b.tid).unwrap().cpus, original);
+    assert_eq!(capa::observe(b.tid).unwrap().cpus, original);
 }
 
 // capad restores only SCHED_OTHER, SCHED_FIFO and SCHED_RR, so it does not take a thread from any
@@ -306,7 +306,7 @@ fn a_thread_capad_could_not_put_back_is_not_set() {
     let mut rec = Reconciler::load(&f.path).unwrap();
     let lines = rec.pass();
     assert!(contains(&lines, "cannot put back; not set"), "{lines:?}");
-    assert_eq!(ffi::observe(t.tid).unwrap().policy, libc::SCHED_BATCH);
+    assert_eq!(capa::observe(t.tid).unwrap().policy, libc::SCHED_BATCH);
     assert!(rec.restore().is_empty());
 }
 
@@ -323,7 +323,7 @@ fn holder() {
     };
     let (tx, rx) = mpsc::channel();
     let park = move || {
-        tx.send(ffi::this_tid()).unwrap();
+        tx.send(capa::this_tid()).unwrap();
         loop {
             thread::park();
         }
@@ -331,8 +331,8 @@ fn holder() {
     if role == "ask" {
         let (bound_tx, bound_rx) = mpsc::channel();
         thread::spawn(move || {
-            println!("asking {}", ffi::this_tid());
-            let _ = ffi::bind("/holder");
+            println!("asking {}", capa::this_tid());
+            let _ = capa::bind("/holder");
             bound_tx.send(()).unwrap();
         });
         bound_rx.recv().unwrap();
@@ -344,18 +344,18 @@ fn holder() {
     let other = if role == "earlier" {
         let cpu: u32 = env::var(HOLDER_CPU).unwrap().parse().unwrap();
         thread::spawn(move || {
-            ffi::move_to(ffi::this_tid(), &[cpu]).unwrap();
+            capa::move_to(capa::this_tid(), &[cpu]).unwrap();
             park();
         });
         let other = rx.recv().unwrap();
-        ffi::bind("/holder").unwrap();
+        capa::bind("/holder").unwrap();
         other
     } else {
-        ffi::bind("/holder").unwrap();
+        capa::bind("/holder").unwrap();
         thread::spawn(park);
         rx.recv().unwrap()
     };
-    println!("tids {} {other}", ffi::this_tid());
+    println!("tids {} {other}", capa::this_tid());
     loop {
         thread::park();
     }
@@ -407,7 +407,7 @@ fn a_thread_without_permission_asks_and_capad_answers() {
         "capa:\n  chains:\n    c:\n      target: soft\n      stages:\n        - node: /holder\n          \
          policy: fifo\n          priority: 10\n",
     );
-    if ffi::refusal(&ffi::load(&f.path).unwrap(), 0, ffi::this_tid()).is_empty() {
+    if capa::refusal(&capa::load(&f.path).unwrap(), 0, capa::this_tid()).is_empty() {
         eprintln!("skipped: capa-cap:no-rtprio a thread here may set FIFO itself, so none asks");
         return;
     }
@@ -466,9 +466,9 @@ fn moves_reset_children_off_the_stages_cpus() {
     let mut rec = Reconciler::load(&f.path).unwrap();
     let lines = rec.pass();
     assert!(contains(&lines, "moved child"), "{lines:?}");
-    assert_eq!(ffi::observe(h.other).unwrap().cpus, [last]);
+    assert_eq!(capa::observe(h.other).unwrap().cpus, [last]);
     assert_eq!(
-        ffi::observe(h.bound).unwrap().cpus,
+        capa::observe(h.bound).unwrap().cpus,
         [first],
         "the holder is not the daemon's"
     );
@@ -489,7 +489,7 @@ fn children_cpus_leaves_threads_from_before_the_bind() {
     let h = Holder::start("earlier", &f, first);
     let lines = Reconciler::load(&f.path).unwrap().pass();
     assert!(!contains(&lines, "moved child"), "{lines:?}");
-    assert_eq!(ffi::observe(h.other).unwrap().cpus, [first]);
+    assert_eq!(capa::observe(h.other).unwrap().cpus, [first]);
 }
 
 // What capad moved it remembers: a stop moves it back, and a reload with other children_cpus
@@ -507,18 +507,18 @@ fn moved_children_follow_a_reload_and_go_back_on_stop() {
     let h = Holder::start("child", &f, first);
     let mut older = Reconciler::load(&f.path).unwrap();
     older.pass();
-    assert_eq!(ffi::observe(h.other).unwrap().cpus, [last]);
+    assert_eq!(capa::observe(h.other).unwrap().cpus, [last]);
 
     let g = holder_spec(first, mid);
     let mut newer = Reconciler::load(&g.path).unwrap();
     newer.adopt(&mut older);
     let lines = newer.pass();
     assert!(contains(&lines, "moved child"), "{lines:?}");
-    assert_eq!(ffi::observe(h.other).unwrap().cpus, [mid]);
+    assert_eq!(capa::observe(h.other).unwrap().cpus, [mid]);
 
     let lines = newer.restore();
     assert!(contains(&lines, "moved child"), "{lines:?}");
-    assert_eq!(ffi::observe(h.other).unwrap().cpus, [first]);
+    assert_eq!(capa::observe(h.other).unwrap().cpus, [first]);
 }
 
 // A capad killed without its stop leaves the state file behind. The next one takes over from it,
@@ -528,7 +528,7 @@ fn a_restart_after_a_crash_still_puts_back_the_original() {
     let _serial = serial();
     let last = *cpus().last().unwrap();
     let t = Target::new("capad_t_crash");
-    let original = ffi::observe(t.tid).unwrap().cpus;
+    let original = capa::observe(t.tid).unwrap().cpus;
     let f = SpecFile::new(&match_spec("capad_t_crash", last));
     let mut crashed = Reconciler::load(&f.path).unwrap();
     crashed.pass();
@@ -537,10 +537,10 @@ fn a_restart_after_a_crash_still_puts_back_the_original() {
     let mut next = Reconciler::load(&f.path).unwrap();
     next.recover();
     next.pass();
-    assert_eq!(ffi::observe(t.tid).unwrap().cpus, [last]);
+    assert_eq!(capa::observe(t.tid).unwrap().cpus, [last]);
     let lines = next.restore();
     assert!(contains(&lines, "put back"), "{lines:?}");
-    assert_eq!(ffi::observe(t.tid).unwrap().cpus, original);
+    assert_eq!(capa::observe(t.tid).unwrap().cpus, original);
 }
 
 // What the crashed run set for a stage the new file no longer has goes back at once.
@@ -549,14 +549,14 @@ fn a_restart_puts_back_what_the_new_file_dropped() {
     let _serial = serial();
     let last = *cpus().last().unwrap();
     let t = Target::new("capad_t_left");
-    let original = ffi::observe(t.tid).unwrap().cpus;
+    let original = capa::observe(t.tid).unwrap().cpus;
     let f = SpecFile::new(&match_spec("capad_t_left", last));
     Reconciler::load(&f.path).unwrap().pass();
 
     let g = SpecFile::new(&match_spec("capad_t_other", last));
     let lines = Reconciler::load(&g.path).unwrap().recover();
     assert!(contains(&lines, "tgt: put back"), "{lines:?}");
-    assert_eq!(ffi::observe(t.tid).unwrap().cpus, original);
+    assert_eq!(capa::observe(t.tid).unwrap().cpus, original);
 }
 
 #[test]
@@ -571,14 +571,14 @@ fn a_restart_after_a_crash_still_moves_children_back() {
     let f = holder_spec(first, last);
     let h = Holder::start("child", &f, first);
     Reconciler::load(&f.path).unwrap().pass();
-    assert_eq!(ffi::observe(h.other).unwrap().cpus, [last]);
+    assert_eq!(capa::observe(h.other).unwrap().cpus, [last]);
 
     let mut next = Reconciler::load(&f.path).unwrap();
     next.recover();
     next.pass();
     let lines = next.restore();
     assert!(contains(&lines, "moved child"), "{lines:?}");
-    assert_eq!(ffi::observe(h.other).unwrap().cpus, [first]);
+    assert_eq!(capa::observe(h.other).unwrap().cpus, [first]);
 }
 
 // Interrupt threads are named irq/<n>-<handler>: whole on kernels since 5.17, cut to 15 bytes
@@ -678,7 +678,7 @@ fn sets_a_thread_found_by_an_argument_of_its_process() {
     let mut rec = Reconciler::load(&f.path).unwrap();
     let lines = rec.pass();
     assert!(contains(&lines, "tgt: set on pid"), "{lines:?}");
-    assert_eq!(ffi::observe(t.tid).unwrap().cpus, [last]);
+    assert_eq!(capa::observe(t.tid).unwrap().cpus, [last]);
     rec.restore();
 }
 
@@ -689,9 +689,9 @@ fn a_restart_reads_the_state_file_of_the_previous_format() {
     let _serial = serial();
     let last = *cpus().last().unwrap();
     let t = Target::new("capad_t_v1");
-    let original = ffi::observe(t.tid).unwrap();
+    let original = capa::observe(t.tid).unwrap();
     let pid = i32::try_from(std::process::id()).unwrap();
-    let start = ffi::task_starttime(pid, t.tid);
+    let start = capa::task_starttime(pid, t.tid);
     let cpus_text: Vec<String> = original.cpus.iter().map(u32::to_string).collect();
     let v1 = format!(
         "capad-state 1\nowned\ttgt\t{pid}\t{}\t{start}\t{}\t{}\t{}\t{}\t\t{}\tcapad_t_v1\n",
@@ -703,11 +703,11 @@ fn a_restart_reads_the_state_file_of_the_previous_format() {
         self_comm()
     );
     fs::write(
-        PathBuf::from(ffi::daemon_dir().unwrap()).join("capad.state"),
+        PathBuf::from(capa::daemon_dir().unwrap()).join("capad.state"),
         v1,
     )
     .unwrap();
-    ffi::move_to(t.tid, &[last]).unwrap();
+    capa::move_to(t.tid, &[last]).unwrap();
 
     let f = SpecFile::new(&match_spec("capad_t_v1", last));
     let mut next = Reconciler::load(&f.path).unwrap();
@@ -717,7 +717,7 @@ fn a_restart_reads_the_state_file_of_the_previous_format() {
     next.pass();
     let lines = next.restore();
     assert!(contains(&lines, "put back"), "{lines:?}");
-    assert_eq!(ffi::observe(t.tid).unwrap().cpus, original.cpus);
+    assert_eq!(capa::observe(t.tid).unwrap().cpus, original.cpus);
 }
 
 #[test]
@@ -777,10 +777,10 @@ fn a_quiet_pass_puts_back_a_held_thread_that_drifted() {
     let mut rec = Reconciler::load(&f.path).unwrap();
     let target = Target::new("capad_t_quiet_d");
     rec.pass();
-    assert_eq!(ffi::observe(target.tid).unwrap().cpus, vec![last]);
-    ffi::move_to(target.tid, &[all[0]]).unwrap();
+    assert_eq!(capa::observe(target.tid).unwrap().cpus, vec![last]);
+    capa::move_to(target.tid, &[all[0]]).unwrap();
     rec.pass_quiet();
-    assert_eq!(ffi::observe(target.tid).unwrap().cpus, vec![last]);
+    assert_eq!(capa::observe(target.tid).unwrap().cpus, vec![last]);
     rec.restore();
 }
 
