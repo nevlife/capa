@@ -839,6 +839,13 @@ impl Spec {
     pub fn load(path: &str) -> Result<Spec> {
         let text = std::fs::read(path)
             .map_err(|_| fail(format!("cannot read '{path}': bad file: {path}")))?;
+        // yaml-rust2 reads a NUL as the end of the stream, which would drop the rest of the file
+        // without an error; yaml-cpp read past one.
+        if let Some(at) = text.iter().position(|&c| c == 0) {
+            return Err(fail(format!(
+                "cannot read '{path}': a NUL byte at byte {at}"
+            )));
+        }
         let root = yaml::load(&String::from_utf8_lossy(&text))
             .map_err(|e| fail(format!("cannot read '{path}': {e}")))?;
         if !root.is_map() {
@@ -1081,6 +1088,8 @@ mod tests {
         assert!(e.starts_with("capa: spec: '"), "{e}");
         assert!(error("[a, b]: 1\ncapa: {chains: {}}\n").contains("bad conversion"));
         assert!(error("a: [").starts_with("capa: spec: cannot read '"));
+        let nul = error("capa:\n  chains: {}\n\0  x: 1\n");
+        assert!(nul.contains("a NUL byte at byte 19"), "{nul}");
         let missing = Spec::load("/nonexistent/x.yaml").err().map(|e| e.what);
         assert_eq!(
             missing.as_deref(),
