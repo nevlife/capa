@@ -4,6 +4,7 @@
 #![allow(non_camel_case_types)]
 #![allow(clippy::missing_safety_doc)]
 
+mod bind;
 mod host;
 mod record;
 mod rt;
@@ -11,6 +12,7 @@ mod spec;
 mod status;
 mod types;
 
+pub use bind::*;
 pub use host::*;
 pub use record::*;
 pub use rt::*;

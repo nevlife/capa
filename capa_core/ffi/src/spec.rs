@@ -29,10 +29,10 @@ pub(crate) unsafe fn spec<'a>(s: *const capa_spec) -> &'a Spec {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_spec_load(
     path: capa_str,
-    from_env: bool,
+    from_env: i32,
     out: *mut *mut capa_spec,
 ) -> capa_status {
-    let loaded = if from_env {
+    let loaded = if from_env != 0 {
         Spec::load_env()
     } else {
         // SAFETY: `path` views valid bytes.

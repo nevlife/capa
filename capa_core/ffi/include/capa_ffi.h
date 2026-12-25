@@ -5,6 +5,8 @@
  * NULL when len is 0, and need not end in NUL. A `char *` returned goes to capa_string_free. A
  * handle from a capa_*() call goes to its _free (NULL ok); views read out of a handle live as long
  * as it. Pointers must be valid unless a comment says NULL. Nothing here unwinds: a panic aborts.
+ * No argument is passed by value narrower than 32 bits: on aarch64 GCC leaves the upper bits of a
+ * bool argument's register unspecified and Rust reads them, so flags are int32_t (0 or 1).
  */
 #ifndef CAPA_FFI_H
 #define CAPA_FFI_H
@@ -99,8 +101,6 @@ bool capa_report_finding(const capa_report * r, size_t i, capa_finding * out);
 capa_status capa_host_preflight_spec(capa_str root, const capa_spec * s, capa_report ** out);
 capa_status capa_host_verify_now(
   capa_str root, int32_t tid, const capa_thread_state * st, capa_report ** out);
-capa_status capa_host_verify_window(
-  const capa_stage * st, int32_t tid, int64_t window_ms, capa_report ** out);
 
 /* Apply and read back */
 
@@ -143,7 +143,7 @@ typedef struct capa_group_content
   size_t services_len;
 } capa_group_content;
 
-capa_status capa_spec_load(capa_str path, bool from_env, capa_spec ** out);
+capa_status capa_spec_load(capa_str path, int32_t from_env, capa_spec ** out);
 void capa_spec_free(capa_spec * s);
 size_t capa_spec_len(const capa_spec * s);
 bool capa_spec_stage(const capa_spec * s, size_t i, capa_stage * out);
@@ -156,10 +156,7 @@ size_t capa_spec_external(const capa_spec * s, size_t * out);
 capa_status capa_spec_declared(
   const capa_spec * s, capa_str node, const capa_group_content * groups, size_t n, size_t * out);
 
-/* Records */
-
-#define CAPA_WRITER_BIND 0
-#define CAPA_WRITER_DAEMON 1
+/* Records and the stages this process holds */
 
 typedef struct capa_task
 {
@@ -180,24 +177,58 @@ typedef struct capa_record_entry
   size_t earlier_len;
 } capa_record_entry;
 
-typedef struct capa_record_live capa_record_live;
-typedef struct capa_tasks capa_tasks;
+typedef struct capa_binding
+{
+  capa_str node;
+  capa_str group;
+  capa_str name;
+  int32_t pid;
+  int32_t tid;
+} capa_binding;
 
-capa_status capa_record_publish(uint32_t writer, const capa_record_entry * entries, size_t n);
-void capa_record_forget_after_fork(void);
-capa_record_live * capa_record_read_live(void);
-void capa_record_live_free(capa_record_live * l);
-size_t capa_record_live_len(const capa_record_live * l);
-bool capa_record_live_process(
-  const capa_record_live * l, size_t i, int32_t * pid, size_t * entries);
-bool capa_record_live_entry(
-  const capa_record_live * l, size_t i, size_t j, capa_record_entry * out);
-capa_tasks * capa_record_tasks_of(int32_t pid);
-void capa_tasks_free(capa_tasks * t);
-size_t capa_tasks_len(const capa_tasks * t);
-const capa_task * capa_tasks_data(const capa_tasks * t);
-capa_status capa_record_daemon_dir(char ** out);
+/* What a deadline scope keeps between its begin and its end. */
+typedef struct capa_scope
+{
+  int32_t outer;
+  int64_t outer_job;
+  bool has_outer_left;
+  int64_t outer_left;
+  bool has_left;
+  int64_t left;
+} capa_scope;
+
+typedef struct capa_held capa_held;
+
 uint64_t capa_task_starttime(int32_t pid, int32_t tid);
+capa_status capa_apply_checked_stage(const capa_stage * st, capa_report ** out);
+capa_status capa_bind(capa_str target, capa_str group, capa_report ** out);
+/* *out is NULL when the file declares no stage there that a thread binds itself. */
+capa_status capa_bind_declared(capa_str target, capa_str group, capa_report ** out);
+void capa_scope_begin(int64_t age_ns, capa_scope * out);
+void capa_scope_end(const capa_scope * s);
+bool capa_deadline_left(int64_t * out);
+uint64_t capa_refused_raises(const capa_stage * st);
+uint64_t capa_unstamped(const capa_stage * st);
+uint64_t capa_late(const capa_stage * st);
+uint64_t capa_deadline_order_fallbacks(void);
+bool capa_oldest_stamp(
+  int32_t has_oldest, uint64_t oldest, int32_t has_stamp, uint64_t stamp, uint64_t * out);
+bool capa_stamp_age(
+  int32_t has_stamp, uint64_t stamp_ns, int64_t now_ns, int64_t * age_ns, bool * first_unstamped);
+bool capa_stamp_opened(int64_t age_ns, int32_t has_left, int64_t left_ns);
+capa_held * capa_held_stages(void);
+void capa_held_free(capa_held * h);
+size_t capa_held_len(const capa_held * h);
+bool capa_held_get(const capa_held * held, size_t i, capa_record_entry * out);
+char * capa_record_bindings(const capa_binding * held, size_t n);
+capa_status capa_daemon_dir(char ** out);
+capa_status capa_verify(const capa_stage * st, int32_t tid, int64_t window_ms, capa_report ** out);
+/* self_: this process, by its own claims; pid is then ignored. */
+capa_status capa_verify_process(
+  const capa_spec * s, int32_t pid, int32_t self_, capa_report ** out);
+char * capa_stage_name(const capa_stage * st);
+int32_t capa_stage_lowest_priority(const capa_stage * st);
+capa_status capa_stage_reject_external(const capa_stage * st, capa_str caller);
 
 #ifdef __cplusplus
 }

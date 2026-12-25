@@ -57,6 +57,41 @@ fn the_header_declares_every_function_the_crate_exports() {
     assert_eq!(header_functions(), crate_functions());
 }
 
+/// A by-value argument narrower than 32 bits arrives wrong from GCC on aarch64 (the header's
+/// preamble), so the header declares none.
+#[test]
+fn no_argument_is_a_narrow_value() {
+    let mut text = header();
+    while let Some(start) = text.find("/*") {
+        let end = text[start..]
+            .find("*/")
+            .map_or(text.len(), |e| start + e + 2);
+        text.replace_range(start..end, " ");
+    }
+    let mut bad = Vec::new();
+    for (i, _) in text.match_indices("capa_") {
+        let rest = &text[i..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let Some(args) = rest[name.len()..].trim_start().strip_prefix('(') else {
+            continue;
+        };
+        let args = &args[..args.find(')').unwrap_or(args.len())];
+        for arg in args.split(',') {
+            let words: Vec<&str> = arg.split_whitespace().collect();
+            let narrow = [
+                "bool", "char", "short", "int8_t", "uint8_t", "int16_t", "uint16_t",
+            ];
+            if words.iter().any(|w| narrow.contains(w)) && !arg.contains('*') {
+                bad.push(format!("{name}: {}", arg.trim()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "narrow by-value arguments: {bad:?}");
+}
+
 macro_rules! layout {
     ($t:ident { $($f:ident),* }) => {
         (stringify!($t), size_of::<$t>(), align_of::<$t>(),
@@ -84,6 +119,8 @@ fn compile(lang: &str, std: &str, src: &str, out: &Path) {
     assert!(ok, "the header does not compile as {lang}");
 }
 
+// One list of every struct and constant, so a new one is added where the others are.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn a_c_compiler_lays_the_structs_out_as_rust_does() {
     let structs = [
@@ -131,6 +168,21 @@ fn a_c_compiler_lays_the_structs_out_as_rust_does() {
             verdict,
             detail
         }),
+        layout!(capa_binding {
+            node,
+            group,
+            name,
+            pid,
+            tid
+        }),
+        layout!(capa_scope {
+            outer,
+            outer_job,
+            has_outer_left,
+            outer_left,
+            has_left,
+            left
+        }),
         layout!(capa_record_entry {
             node,
             group,
@@ -151,10 +203,8 @@ fn a_c_compiler_lays_the_structs_out_as_rust_does() {
         ),
         ("CAPA_FAILED", capa_status::CAPA_FAILED as u64),
         ("CAPA_SYSTEM", capa_status::CAPA_SYSTEM as u64),
-        ("CAPA_WRITER_BIND", u64::from(CAPA_WRITER_BIND)),
         ("CAPA_NONE", CAPA_NONE as u64),
         ("CAPA_MAX_CPUS", u64::from(CAPA_MAX_CPUS)),
-        ("CAPA_WRITER_DAEMON", u64::from(CAPA_WRITER_DAEMON)),
     ];
     let mut src = String::from("#include <stddef.h>\n#include \"capa_ffi.h\"\n");
     for (name, size, align, fields) in &structs {
@@ -183,4 +233,46 @@ fn a_c_compiler_lays_the_structs_out_as_rust_does() {
     compile("c", "-std=c11", "layout.c", &out);
     compile("c++", "-std=c++17", "plain.cpp", &out);
     let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn the_capa_edf_constants_are_the_modules() {
+    use capa_core::bind::edf;
+    let header = dir().join("../src");
+    let src = format!(
+        "#include \"capa_edf.h\"\n\
+         _Static_assert(CAPA_EDF_GROUPS == {}, \"groups\");\n\
+         _Static_assert(CAPA_EDF_TOP_MIN == {}, \"top min\");\n\
+         _Static_assert(CAPA_EDF_TOP_MAX == {}, \"top max\");\n\
+         _Static_assert(CAPA_EDF_REGISTER == {}u, \"register\");\n\
+         _Static_assert(CAPA_EDF_BEGIN == {}u, \"begin\");\n\
+         _Static_assert(CAPA_EDF_END == {}u, \"end\");\n\
+         _Static_assert(CAPA_EDF_UNREGISTER == {}u, \"unregister\");\n",
+        edf::GROUPS,
+        edf::TOP_MIN,
+        edf::TOP_MAX,
+        edf::REGISTER,
+        edf::BEGIN,
+        edf::END,
+        edf::UNREGISTER
+    );
+    let out = std::env::temp_dir().join(format!("capa_edf_header_{}", std::process::id()));
+    std::fs::create_dir_all(&out).expect("a scratch directory");
+    std::fs::write(out.join("edf.c"), src).expect("the check writes");
+    let ok = Command::new("cc")
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fsyntax-only",
+            "-I",
+        ])
+        .arg(&header)
+        .arg(out.join("edf.c"))
+        .status()
+        .expect("cc runs")
+        .success();
+    let _ = std::fs::remove_dir_all(&out);
+    assert!(ok, "capa_core's capa_edf constants differ from capa_edf.h");
 }

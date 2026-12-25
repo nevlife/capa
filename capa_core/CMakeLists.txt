@@ -71,8 +71,6 @@ install(FILES ${CAPA_FFI_LIB} DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(FILES ffi/include/capa_ffi.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 add_library(capa_core
-  src/host.cpp
-  src/record.cpp
   src/rt.cpp
   src/spec.cpp)
 # One copy of the core per process, however many libraries link this archive: the stage claims, the

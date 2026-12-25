@@ -49,6 +49,12 @@ inline auto view(const std::string & s) -> capa_str
   return {s.data(), s.size()};
 }
 
+// A flag argument: capa_ffi.h passes none narrower than 32 bits.
+inline auto flag(bool b) -> std::int32_t
+{
+  return b ? 1 : 0;
+}
+
 inline auto text(capa_str s) -> std::string
 {
   return s.len == 0 ? std::string() : std::string(s.ptr, s.len);
