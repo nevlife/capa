@@ -16,8 +16,6 @@
 #include <utility>
 #include <vector>
 
-// The one parser for C++ and Python, so the file rules cannot drift between languages.
-
 namespace capa
 {
 
@@ -48,7 +46,6 @@ struct Holds
   }
 };
 
-// What one callback group of a node holds, as Spec::declared() reads it.
 struct GroupContent
 {
   bool is_default = false;
@@ -72,13 +69,10 @@ struct Stage
   Options opts;                          // what capa applies (empty for external)
   Strictness strict = Strictness::Soft;  // the strictest `target` among the chains it sits on
 
-  // Of a worker capa sets, on a chain with a deadline: the shortest among its chains. The thread
-  // waits at opts.priority, and a DeadlineScope runs it up to kDeadlineLevels - 1 below. Zero:
-  // none.
+  // The shortest deadline_ms of its chains, for a worker capa sets; zero: none.
   std::chrono::milliseconds deadline{0};
   std::chrono::nanoseconds deadline_step{0};  // the time left that is worth one priority
-  // The capa_edf group: deadline stages of one priority linked by shared cpus, numbered from 0 in
-  // file order. -1: none.
+  // capa_edf group: deadline stages of one priority linked by shared cpus, from 0; -1: none.
   int deadline_group = -1;
   // The cpus the group's stages pin, counted. 0: no group, or one of them pins none (any cpu).
   int deadline_group_cpus = 0;
@@ -86,8 +80,7 @@ struct Stage
   std::string chain;  // which chain declared this, for error messages
 };
 
-// shortcut: 5 levels over half the longest deadline were as good as 30 in simulation, make them the
-// file's once a host shows otherwise.
+// shortcut: 5 levels matched 30 in simulation; make them the file's once a host shows otherwise.
 constexpr int kDeadlineLevels = 5;
 // A deadline stage's own priority and the 6 below, which capa_edf's jobs and reordering take.
 constexpr int kDeadlineBand = 7;
@@ -103,7 +96,6 @@ auto reject_external(const Stage & stage, const char * caller) -> Result<void>;
 auto lowest_priority(const Stage & stage) -> int;
 // Each chain's stages, as indices into stages(), in flow order.
 auto chains(const Spec & spec) -> const std::vector<std::vector<std::size_t>> &;
-// The Rust core's copy of the file, which the functions taking a Spec read.
 struct SpecHandle;
 auto handle(const Spec & spec) -> const SpecHandle *;
 }  // namespace detail
@@ -129,10 +121,9 @@ public:
 
   [[nodiscard]] auto external() const -> std::vector<const Stage *>;
 
-  // For each of `groups`, every callback group of `node`, the stage the file declares for it, or
-  // nullptr: a stage with no group for the default one, a `holds` stage for the group that holds
-  // its subscription or service. A stage named by label alone, an external one and a matched one
-  // are not resolved here. An error when one group is claimed twice or one stage by two groups.
+  // For each of `groups`, the stage of `node` it holds, or nullptr: the default group takes the
+  // stage with no group, a `holds` stage its group; label-only, external and matched stages are
+  // skipped. Two claims on one group or stage are an error.
   [[nodiscard]] auto declared(const std::string & node, const std::vector<GroupContent> & groups)
     const -> Result<std::vector<const Stage *>>;
 
@@ -150,16 +141,13 @@ auto apply_checked(const Stage & stage) -> Result<Report>;
 
 auto bind(const std::string & target, const std::string & group = "") -> Result<Report>;
 
-// bind() for a caller that binds every thread it starts: nullopt, and nothing applied, when the
-// file declares no stage there that a thread binds itself (none, external, or matched).
+// bind(), but nullopt and nothing applied where the file has no stage a thread binds itself.
 auto bind_declared(const std::string & target, const std::string & group = "")
   -> Result<std::optional<Report>>;
 
-// The frame a callback works on, first in the callback: while it lives, the thread runs at a
-// priority by the time left to its chain's deadline_ms, and at its stage's own after. `age` is how
-// long ago the chain's source stamped the frame. On a thread that holds no stage with a deadline it
-// does nothing. On the bound thread only; a scope inside another ends at the outer one's priority.
-// While one is open, apply_checked(stage) and bind() on this thread are refused.
+// Opened first in a callback with the frame's `age` (since the chain's source stamped it): the
+// thread runs by the time left to deadline_ms until it ends. No-op without a deadline stage. Bound
+// thread only; nests to the outer level. apply_checked(stage) and bind() refuse while one is open.
 class DeadlineScope
 {
 public:
@@ -183,32 +171,26 @@ private:
   std::optional<std::chrono::nanoseconds> left_;
 };
 
-// left() of the innermost DeadlineScope open on this thread; none outside one. For code a hook
-// runs, which has no scope of its own to ask: a callback may skip a frame already past.
+// left() of the innermost DeadlineScope open on this thread, for code a hook runs; none outside.
 auto deadline_left() noexcept -> std::optional<std::chrono::nanoseconds>;
 
-// How often the kernel refused to raise a thread of `stage` back after a frame, in this process.
-// The thread stays where it was until a later scope begin or end raises it; verify() reports it
-// meanwhile. The first refusal is written to stderr.
+// Refused raises of `stage`'s thread after a frame, in this process: the thread stays low until a
+// later scope raises it, verify() warns meanwhile, and the first goes to stderr.
 auto refused_raises(const Stage & stage) -> std::uint64_t;
 
-// Threads of this process that left capa_edf for their own five levels: a capa_edf call refused
-// after REGISTER, or a refused apply_checked() of another stage after the thread had registered.
-// The first is written to stderr.
+// Threads that left capa_edf for their own five levels (a capa_edf call or another stage's apply
+// refused after REGISTER); the first is written to stderr.
 auto deadline_order_fallbacks() -> std::uint64_t;
 
 namespace detail
 {
-// The older of two header stamps, folded over a callback's frames from none. 0 is no stamp: a
-// header nobody filled.
+// The older stamp, folded over a callback's frames from none; 0 is no stamp.
 auto oldest_stamp(std::optional<std::uint64_t> oldest, std::optional<std::uint64_t> stamp) noexcept
   -> std::optional<std::uint64_t>;
 
-// The DeadlineScope capa::flux opens around each flux callback of a stage with a deadline.
-// `stamp_ns` is oldest_stamp() over the frames the callback consumes, on the clock that read
-// `now_ns`; one ahead of now is age 0. Without a stamp it opens none, so the callback runs at the
-// stage's own priority, and counts the callback for the thread's stage (unstamped()). One that
-// begins past its deadline is counted by late().
+// What capa::flux opens per callback of a deadline stage: a DeadlineScope aged now_ns - stamp_ns
+// (oldest_stamp() of the frames, same clock; one ahead is age 0). Without a stamp it opens none
+// and counts unstamped(); one begun past its deadline counts late().
 class StampScope
 {
 public:
@@ -221,8 +203,7 @@ public:
 
   // The stage's first callback without a stamp: the caller logs it, once.
   [[nodiscard]] auto first_unstamped() const noexcept -> bool { return first_unstamped_; }
-  // The stage's first stamp more than kFarDeadlines deadlines old, likely of another clock: the
-  // caller logs it, once.
+  // The stage's first stamp kFarDeadlines deadlines old (likely another clock): logged once.
   [[nodiscard]] auto first_far() const noexcept -> bool { return first_far_; }
 
 private:
@@ -233,10 +214,8 @@ private:
 
 constexpr int kFarDeadlines = 10;
 
-// The callbacks a StampScope ran at the stage's own priority for want of a stamp, from any thread.
+// Callbacks a StampScope ran unstamped, and ones it began past their deadline, from any thread.
 auto unstamped(const Stage & stage) -> std::uint64_t;
-
-// The callbacks a StampScope began past their deadline, from any thread.
 auto late(const Stage & stage) -> std::uint64_t;
 }  // namespace detail
 
@@ -270,9 +249,7 @@ auto spawn(const std::string & target, const std::string & group, F && fn) -> Re
 // Findings about the host as the whole file uses it: what no single stage's preflight can see.
 auto preflight(const Spec & spec) -> Report;
 
-// The caller resolves `tid`: nothing in the file maps a stage to a kernel thread. A nonzero
-// `window` also reads the thread's and its cpus' counters twice, `window` apart, and judges the
-// difference.
+// The caller resolves `tid`; a nonzero `window` also judges counters read `window` apart.
 auto verify(const Stage & stage, int tid, std::chrono::milliseconds window = {}) -> Report;
 
 auto verify_process(const Spec & spec) -> Report;
@@ -292,12 +269,10 @@ auto bindings() -> std::vector<Binding>;
 
 namespace detail
 {
-// The daemon's record of `held`, threads of other processes, in daemon_dir(). A process that binds
-// keeps its own record through apply_checked(stage).
+// The daemon's record of `held` (other processes' threads) in daemon_dir().
 auto record_bindings(const std::vector<Binding> & held) -> std::string;
 
-// `earlier`: the threads (tid, start time) the process had when the stage was bound. None of them
-// is a child of the stage.
+// `earlier`: the process's threads (tid, start time) at the bind; none is the stage's child.
 struct HeldStage
 {
   Binding binding;
@@ -311,8 +286,7 @@ auto preflight_at(const std::string & root, const Spec & spec) -> Report;
 // The findings verify() reads from /proc about thread `tid` in state `st`, under `root`.
 auto verify_now_at(const std::string & root, int tid, const ThreadState & st) -> Report;
 
-// CAPA_DAEMON_DIR (default /run/capa), created if missing. An error when it is not this user's or
-// others can write it.
+// CAPA_DAEMON_DIR (default /run/capa), created if missing; an error unless it is this user's alone.
 auto daemon_dir() -> Result<std::string>;
 // /proc/<pid>/task/<tid>/stat field 22, 0 when unreadable. Tells a thread from its tid's reuse.
 auto task_starttime(int pid, int tid) -> std::uint64_t;

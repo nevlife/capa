@@ -35,8 +35,7 @@ struct Options
 
 namespace detail
 {
-// The syscalls alone, all-or-nothing: a refused part rolls back and returns a System error.
-// No preflight and no read-back, so the public way in is apply_checked() or bind().
+// The syscalls alone, rolled back on a refusal; no preflight or read-back: use apply_checked().
 auto apply(const Options & opts) -> Result<void>;
 
 // On thread `tid` (0 = caller). Daemon only: a thread set from outside runs unscheduled until then.
@@ -52,10 +51,9 @@ struct ThreadState
 };
 auto current() -> ThreadState;
 
-auto this_tid() noexcept -> int;  // the kernel tid; -1 off Linux, where capa sets nothing
+auto this_tid() noexcept -> int;  // the kernel tid of the calling thread
 
-// A System error when the thread cannot be read, an exited one included: a thread that is gone
-// must not read as a thread at the wrong priority.
+// A System error when the thread cannot be read, an exited one included.
 auto observe(int tid) -> Result<ThreadState>;
 
 // Info is a fact worth knowing that blocks nothing, at any strictness.
@@ -83,13 +81,11 @@ struct Report
   [[nodiscard]] auto to_string() const -> std::string;
 };
 
-// control_priority 0 reports `priority-order` Unknown: a check that did not run must not pass.
-// `strict` is how the request will be read: some findings are a Warn only for a hard stage.
+// `priority-order` is Unknown with control_priority 0; `strict` decides the hard-only Warns.
 auto preflight(const Options & opts, int control_priority = 0, Strictness strict = Strictness::Soft)
   -> Result<Report>;
 
-// A blocking verdict fails before the thread is touched. The result is read back, since an
-// accepted request can still land elsewhere; a mismatch fails with the thread already changed.
+// Refuses on a blocking verdict before touching the thread; fails on a read-back mismatch after.
 auto apply_checked(
   const Options & opts, Strictness strict = Strictness::Soft,
   int control_priority = 0) -> Result<Report>;

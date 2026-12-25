@@ -1,7 +1,5 @@
-// capa Python binding (nanobind). Every name here is the capa_core name of the same thing, and
-// nothing here decides anything capa_core does not: a second implementation would be a second
-// place for the rules to drift. spawn() is the one exception and lives in capa/__init__.py,
-// because a Python function has to run on a thread Python started.
+// capa Python binding (nanobind): capa_core's names, deciding nothing capa_core does not. spawn()
+// is in capa/__init__.py, since a Python function must run on a thread Python started.
 
 #include "capa/rt.hpp"
 #include "capa/spec.hpp"
@@ -41,9 +39,8 @@ auto cpu_text(const std::vector<std::uint32_t> & cpus) -> std::string
   return "[" + out + "]";
 }
 
-// `with` decides when the scope starts and ends; the garbage collector would not. The scope is the
-// entering thread's state: ended on another thread, by __exit__ or by the collector, it touches
-// neither thread, so it is dropped without its destructor (its members hold nothing).
+// `with` bounds the scope, not the collector. Ended on another thread (__exit__ or GC) it touches
+// neither thread and is dropped without its destructor; its members hold nothing.
 struct DeadlineWith
 {
   explicit DeadlineWith(std::chrono::nanoseconds a) noexcept : age(a) {}
@@ -90,8 +87,7 @@ NB_MODULE(_capa, m)  // NOLINT(modernize-use-trailing-return-type): the macro wr
     "guarantee from Python: GIL and GC stay unbounded latency sources whatever policy a thread "
     "holds. What this settles is which thread the kernel prefers and which cores it may use.";
 
-  // A kernel refusal carries an errno, and errno failures are OSError in Python. Without this
-  // nanobind lands them on RuntimeError, where `except OSError` does not catch them.
+  // errno failures are OSError in Python; nanobind alone would raise RuntimeError.
   nb::register_exception_translator(
     [](const std::exception_ptr & p, void *) {
       try {

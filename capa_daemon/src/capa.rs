@@ -1,5 +1,4 @@
-//! The daemon's only way into capa's core: the chain file, its rules and every verdict stay there.
-//! The functions here convert its types to the daemon's.
+//! capa's core as the daemon uses it, in the daemon's types: every rule and verdict stays there.
 
 use capa_core::bind;
 pub use capa_core::bind::Binding;
@@ -29,8 +28,7 @@ pub struct Task {
     pub start: u64,
 }
 
-/// `earlier`: the threads its process had when the stage was bound, never its children.
-/// `ask`: the thread may not set itself and asks capad to set it from the chain file.
+/// `earlier`: the process's threads at the bind, never its children; `ask`: capad is to set it.
 #[derive(Clone, Debug)]
 pub struct HeldStage {
     pub binding: Binding,
@@ -64,8 +62,7 @@ fn stage_at(spec: &Spec, index: usize) -> Result<&capa_core::Stage, Error> {
         .ok_or_else(|| Error::invalid(format!("capad: no stage {index} in the chain file")))
 }
 
-/// Empty, or preflight's report refusing stage `index` on thread `tid`. Memory is judged on the
-/// thread's own process.
+/// Empty, or preflight's refusal of stage `index` on thread `tid` (memory judged on its process).
 pub fn refusal(spec: &Spec, index: usize, tid: i32) -> String {
     let host = stage_at(spec, index)
         .and_then(|st| rt::preflight_at("", tid, &st.opts, 0, st.strict).map(|r| (r, st.strict)));
@@ -107,8 +104,7 @@ pub fn observe(tid: i32) -> Result<ThreadState, Error> {
     rt::observe(tid)
 }
 
-/// Thread `tid` back to `state`, as `observe()` read it before the daemon set it. Only
-/// `SCHED_OTHER`, `SCHED_FIFO` and `SCHED_RR` can be put back.
+/// Thread `tid` back to `state` as `observe()` read it; only OTHER, FIFO and RR can go back.
 pub fn put_back(tid: i32, state: &ThreadState) -> Result<(), Error> {
     let (policy, priority) = match state.policy {
         libc::SCHED_OTHER => (Policy::Other, 0),
@@ -166,7 +162,6 @@ pub fn held_stages() -> Vec<HeldStage> {
         .collect()
 }
 
-/// The daemon's directory, checked like its record's.
 pub fn daemon_dir() -> Result<String, Error> {
     bind::daemon_dir()
 }

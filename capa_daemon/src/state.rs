@@ -1,6 +1,5 @@
-//! The daemon's state file, `capad.state` in the daemon's directory: what this run set or moved,
-//! with what each thread ran at before. A capad restarted after a crash reads it, so it can still
-//! put those threads back where they started rather than where the crashed run left them.
+//! `capad.state` in the daemon's directory: what this run set or moved and what each ran at
+//! before, so a capad restarted after a crash puts them back where they started.
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -32,8 +31,7 @@ pub fn write(text: &str) -> Result<(), String> {
     fs::rename(&tmp, dir.join(NAME)).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// The file's text, or None when there is none. Believed only as a regular file of the
-/// directory's owner that no one else can write, like the daemon's record.
+/// The file's text, or None; believed only as the directory owner's file nobody else can write.
 pub fn read() -> Result<Option<String>, String> {
     let dir = dir()?;
     let path = dir.join(NAME);

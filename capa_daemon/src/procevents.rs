@@ -1,6 +1,5 @@
-//! The kernel's process events (proc connector, netlink): the daemon reads them between passes to
-//! know whether a pass has to walk /proc. They only say when to look; what is true is still read
-//! from /proc, so a forged or wrong event costs one walk and sets nothing.
+//! The kernel's process events (proc connector, netlink), read between passes to decide whether a
+//! pass walks /proc; facts still come from /proc, so a wrong event costs a walk and sets nothing.
 
 #![allow(unsafe_code)]
 
@@ -61,8 +60,7 @@ fn i32_at(buf: &[u8], at: usize) -> Option<i32> {
     Some(i32::from_ne_bytes(bytes.try_into().ok()?))
 }
 
-/// The event one netlink message carries, or None for what is not one (an ack, a short message,
-/// another connector's traffic, an event the daemon has no use for).
+/// The event one netlink message carries, or None for anything else (ack, short, foreign, unused).
 pub fn parse(msg: &[u8]) -> Option<Event> {
     if u32_at(msg, NLMSG_HDR)? != CN_IDX_PROC || u32_at(msg, NLMSG_HDR + 4)? != CN_VAL_PROC {
         return None;
@@ -216,9 +214,8 @@ impl ProcEvents {
         Ok(Some(if from.nl_pid == 0 { n } else { 0 }))
     }
 
-    /// Hand every waiting event to `matters` and report whether a pass has to walk /proc: one did
-    /// matter, or the socket overflowed and events are gone. A hard error is returned; the daemon
-    /// then drops the socket.
+    /// Hand each waiting event to `matters`; true when one mattered or the socket overflowed. A
+    /// hard error is returned, and the daemon drops the socket.
     pub fn drain(&self, mut matters: impl FnMut(&Event) -> bool) -> io::Result<bool> {
         let mut buf = [0_u8; BUFFER];
         let mut walk = false;

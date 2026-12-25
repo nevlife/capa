@@ -1,7 +1,6 @@
-//! One pass of the daemon over a chain file: set the threads it matches, put a drifted one back,
-//! move reset children off their stage's cpus, report drift on the stages threads bind themselves,
-//! and record what it holds so `capa status` sees it. Everything the daemon decides beyond the
-//! core's verdicts is here; main only loops, reloads and stops.
+//! One pass over a chain file: set matched threads, put drifted ones back, move reset children off
+//! stage cpus, report drift of self-bound stages, and record what it holds for `capa status`.
+//! Every decision beyond the core's verdicts is here; main only loops, reloads and stops.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -111,9 +110,8 @@ fn find_in(snapshot: &Snapshot, m: &Match, roots: &Roots) -> Vec<(i32, i32)> {
             if !actions.split(|&b| b == b',').any(|h| h == m.irq.as_bytes()) {
                 continue;
             }
-            // The handler's thread is irq/<n>-<name>. Kernels since 5.17 show a kernel thread's
-            // whole name in comm; older ones cut it to 15 bytes like any thread. irq/<n>-s-<name>
-            // is a secondary thread of the same handler and matches neither.
+            // The handler's thread is irq/<n>-<name>, whole in comm since 5.17 and cut to 15 bytes
+            // before; a secondary thread irq/<n>-s-<name> matches neither.
             let want = format!("irq/{irq}-{}", m.irq);
             let mut pids = snapshot.named(want.as_bytes()).to_vec();
             if want.len() > comm_of(&want).len() {
@@ -287,8 +285,7 @@ impl Reconciler {
         out
     }
 
-    /// Put every thread this daemon set or moved back to what it ran at before, and drop its
-    /// record.
+    /// Put every thread this daemon set or moved back to what it ran at before; drop its record.
     pub fn restore(&mut self) -> Vec<String> {
         let owned = std::mem::take(&mut self.owned);
         let mut out: Vec<String> = owned.iter().map(|(key, o)| put_back(key, o)).collect();
@@ -300,8 +297,7 @@ impl Reconciler {
         out
     }
 
-    /// Take over what a crashed run left in the state file, as a reload takes over from the old
-    /// file. Call once, before the first pass.
+    /// Take over a crashed run's state file as a reload would; call once, before the first pass.
     pub fn recover(&mut self) -> Vec<String> {
         let text = match state::read() {
             Ok(Some(t)) => t,
@@ -536,9 +532,8 @@ impl Reconciler {
         self.note(out, key, state);
     }
 
-    /// A bound thread without the permission to set itself asks; capad sets what the chain file
-    /// declares for the stage, never anything the asking process supplies. It does not put the
-    /// thread back on exit: the thread holds the stage, as if it had set itself.
+    /// A bound thread without the permission asks; capad sets only what the chain file declares,
+    /// and leaves it set on exit, since the thread holds the stage.
     fn set_on_request(&self, index: usize, b: &Binding, askers: usize) -> String {
         if askers > 1 {
             return format!(
@@ -607,8 +602,7 @@ impl Reconciler {
                     continue;
                 };
                 if self.moved.get(&task).is_some_and(|m| m.stage == st.key) {
-                    // Moved before: it follows children_cpus through a reload, and back from a
-                    // move by someone else.
+                    // Moved before: it follows children_cpus through a reload and others' moves.
                     if ts.cpus == wanted {
                         continue;
                     }

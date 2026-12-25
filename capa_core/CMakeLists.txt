@@ -62,6 +62,8 @@ add_custom_target(capa_ffi_cargo ALL
   BYPRODUCTS ${CAPA_FFI_LIB}
   USES_TERMINAL
   COMMENT "cargo build capa_ffi")
+# ffi/build.rs gives the library this soname, so a consumer's DT_NEEDED is the name and not the
+# build path.
 add_library(capa_ffi_build SHARED IMPORTED)
 set_target_properties(capa_ffi_build PROPERTIES
   IMPORTED_LOCATION ${CAPA_FFI_LIB}

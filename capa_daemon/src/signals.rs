@@ -16,8 +16,7 @@ pub struct Signals {
 }
 
 impl Signals {
-    /// Block the three on the calling thread. Call it before starting any thread: a thread started
-    /// earlier keeps the default handling and would be killed by SIGTERM instead.
+    /// Block the three on this thread, before any other starts: an earlier one dies on SIGTERM.
     pub fn block() -> io::Result<Self> {
         // SAFETY: sigset_t is plain data, so all zeroes is a value; sigemptyset then defines it.
         let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };

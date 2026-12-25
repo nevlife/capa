@@ -11,8 +11,7 @@
 #include <string>
 #include <vector>
 
-// Conversions between the C++ structs and the C views of capa_ffi.h. A view points into the C++
-// object, which outlives the call it is passed to.
+// C views of the C++ structs for capa_ffi.h; a view must not outlive its C++ object.
 
 namespace capa::detail
 {
@@ -133,7 +132,6 @@ inline auto thread_state(const ThreadState & st) -> capa_thread_state
   return {st.policy, st.priority, st.cpus.data(), st.cpus.size(), st.reset_on_fork};
 }
 
-// The Error of a call that did not return CAPA_OK.
 inline auto error(capa_status status) -> Error
 {
   const ErrorKind kind = status == CAPA_INVALID_ARGUMENT ? ErrorKind::InvalidArgument
@@ -159,8 +157,7 @@ inline void append(Report & rep, capa_report * r)
   }
 }
 
-// For the calls that fail only on an enum value C++ cannot hold: such a failure is a bug in this
-// wrapper, so it ends the process with the reason.
+// For calls that fail only on an enum value C++ cannot hold: a wrapper bug, so abort with why.
 inline void expect_ok(capa_status status)
 {
   if (status != CAPA_OK) {

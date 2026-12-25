@@ -71,8 +71,7 @@ private:
 namespace detail
 {
 
-// A kernel refusal as an exception. Error::what already names the errno, which
-// std::system_error would append a second time.
+// A kernel refusal; Error::what already names the errno, so not std::system_error.
 class SystemFailure : public std::runtime_error
 {
 public:
@@ -84,8 +83,7 @@ private:
   int code_;
 };
 
-// For the callers whose own contract is an exception and nothing else: nanobind, the cxx bridge,
-// flux's thread-start and node-added hooks, a component's constructor. The only throw of capa.
+// The only throw of capa, for callers whose contract is an exception: nanobind, flux hooks, ctors.
 [[noreturn]] inline void raise(const Error & e)
 {
   switch (e.kind) {

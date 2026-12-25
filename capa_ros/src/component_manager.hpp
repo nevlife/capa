@@ -32,8 +32,7 @@ private:
   Spec spec_;
 };
 
-// One line for each stage of `node` that the container binds to no group: a `holds` that no group
-// of the node holds, or a stage named by label alone, which no code in a container says.
+// One line per stage of `node` bound to no group: an unheld `holds`, or a label-only stage.
 std::vector<std::string> unbound_stages(
   const Spec & spec, rclcpp::node_interfaces::NodeBaseInterface & node);
 

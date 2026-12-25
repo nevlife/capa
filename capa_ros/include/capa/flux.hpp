@@ -19,11 +19,9 @@
 #include <utility>
 #include <vector>
 
-// Each call is the capa_core function of the same name, run by the child serving `group` before
-// its first callback. `Executor` is a flux::PartitionedExecutor. A refusal on that child stops
-// spin() with an exception, which is how flux hears of a hook that failed. A stage with a deadline
-// also gets the group's callback hook: each flux callback runs in a DeadlineScope by the oldest
-// header stamp of the frames it consumes.
+// Each is the capa_core function of the same name, run by the child serving `group` before its
+// first callback (`Executor`: flux::PartitionedExecutor); a refusal there stops spin() with an
+// exception. A deadline stage's flux callbacks each run in a DeadlineScope by their oldest stamp.
 
 namespace capa::flux
 {
@@ -60,9 +58,8 @@ struct TakesCallbackHook<
 {
 };
 
-// Opens a StampScope by the oldest stamp of the frames the callback consumes, a Join's latest
-// inputs left out, on `clock`, then runs the callback. The stage's first callback without one, and
-// its first stamp far past the deadline, are logged on `logger`.
+// Runs the callback in a StampScope by its frames' oldest stamp (a Join's latest inputs left out)
+// on `clock`; the stage's first unstamped callback and first far stamp are logged on `logger`.
 auto deadline_hook(rclcpp::Clock::SharedPtr clock, rclcpp::Logger logger, const Stage & stage)
   -> CallbackHook;
 
@@ -91,9 +88,8 @@ auto on_start(Executor & ex, const rclcpp::CallbackGroup::SharedPtr & group, Hoo
   return refused([&] { ex.on_thread_start(group, std::forward<Hook>(hook)); });
 }
 
-// The group's thread-start hook, and for a stage with a deadline its callback hook. flux keeps a
-// hook once given, so the start hook applies the stage only once both are in: a refused callback
-// hook leaves the thread as it was.
+// The group's start hook, and a deadline stage's callback hook. flux keeps a hook once given, so
+// the stage applies only once both are in: a refused callback hook leaves the thread alone.
 template <class Executor>
 auto hook_stage(
   Executor & ex, const rclcpp::CallbackGroup::SharedPtr & group, const Stage & stage,
@@ -127,9 +123,8 @@ auto hook_stage(
 
 }  // namespace detail
 
-// What `group` (nullptr: the default one) of `node` holds, flux::Subscription objects included. A
-// caller with an agnocast subscription or a flux message_filters::Subscriber adds its topic and
-// calls Spec::declared().
+// What `group` (nullptr: the default one) of `node` holds, flux subscriptions included. Topics of
+// agnocast or flux message_filters subscribers: add them and call Spec::declared() yourself.
 auto content(
   rclcpp::node_interfaces::NodeBaseInterface & node,
   const rclcpp::CallbackGroup::SharedPtr & group) -> GroupContent;
@@ -190,10 +185,9 @@ auto bind(
   return apply_checked(ex, node, group, **stage);
 }
 
-// bind() for every group of `node` that Spec::declared() resolves, for a container that loads
-// nodes it knows nothing about: one call per node, before spin(). Groups created later are not
-// seen, and a stage named by label alone is left to bind(). A deadline's age is read on `clock`,
-// the node's under simulated time; null: the system clock.
+// bind() for every group of `node` Spec::declared() resolves, once per node before spin(), for a
+// container. Later groups are not seen; a label-only stage is left to bind(). Ages are read on
+// `clock` (the node's under simulated time); null: the system clock.
 template <class Executor>
 auto bind_declared(
   Executor & ex, rclcpp::node_interfaces::NodeBaseInterface & node,
@@ -222,12 +216,10 @@ auto bind_declared(
   return {};
 }
 
-// The flux callbacks of the stage's group that ran at its own priority because no frame they
-// consume had a header stamp, from any thread.
+// Flux callbacks of the stage's group, any thread, run at its own priority for want of a stamp.
 auto unstamped(const Stage & stage) -> std::uint64_t;
 
-// The flux callbacks of the stage's group that began past their deadline, from any thread. They
-// run at the stage's own priority; deadline_left() lets one skip its frame.
+// Flux callbacks of the stage's group, any thread, begun past their deadline (see deadline_left).
 auto late(const Stage & stage) -> std::uint64_t;
 
 }  // namespace capa::flux

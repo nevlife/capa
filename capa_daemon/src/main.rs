@@ -1,12 +1,10 @@
 //! capad [--spec FILE] [--interval SEC] [--once]
 //!
-//! Between passes it reads the kernel's process events, and a pass walks /proc only when one of
-//! them can change what a matched stage finds, or once every RESCAN. Without the events every pass
-//! walks /proc.
+//! Between passes it reads process events; a pass walks /proc when one may change a matched
+//! stage, once every RESCAN, or every pass without the events.
 //!
-//! SIGHUP rereads the file (a file that breaks a rule is refused and the old one kept). SIGTERM and
-//! SIGINT put every thread the daemon set back and exit. --once runs one pass and exits, leaving
-//! what it set in place. Either way it starts by taking over what a crashed run left.
+//! SIGHUP rereads the file, keeping the old one if the new breaks a rule. SIGTERM and SIGINT put
+//! back what it set and exit; --once runs one pass and leaves it. Both first take over a crash's.
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
