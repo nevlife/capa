@@ -66,6 +66,14 @@ if(BUILD_TESTING)
     target_include_directories(test_capa_ros PRIVATE ${flux_std_adapters_INCLUDE_DIRS})
   endif()
 
+  # A process of its own: it opens the capa_edf device, which the other tests keep out.
+  ament_add_gtest(test_capa_ros_edf test/test_deadline_edf.cpp
+    ENV CAPA_RUN_DIR=${CMAKE_CURRENT_BINARY_DIR}/run)
+  if(TARGET test_capa_ros_edf)
+    target_link_libraries(test_capa_ros_edf capa_ros rclcpp::rclcpp ${std_msgs_TARGETS})
+    target_include_directories(test_capa_ros_edf PRIVATE ${flux_std_adapters_INCLUDE_DIRS})
+  endif()
+
   add_library(capa_ros_test_components SHARED test/components.cpp)
   target_link_libraries(capa_ros_test_components capa_core::capa_core
     flux_cpp::flux_cpp rclcpp::rclcpp rclcpp_components::component ${std_msgs_TARGETS})

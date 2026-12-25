@@ -40,6 +40,8 @@ preflight 판정은 `capa_core/test/hosts`의 손으로 쓴 호스트 스냅샷�
 
 `-DCAPA_SANITIZER=thread`(또는 `address,undefined`)는 `capa_core`를 sanitizer로 빌드한다.
 
+마감 시험의 결과는 호스트에 capa_edf 모듈이 로드되었는지에 따라 달라진다. 그래서 다섯 단계를 확인하는 시험 프로세스는 시작할 때 `CAPA_EDF_DEVICE`를 없는 경로로 둔다(`capa_core/test/edf_test_util.hpp`, `capa_py/test/conftest.py`). 프로세스는 처음 연 장치를 계속 쓰므로, 장치를 바꾸는 시험은 이전 값을 되돌린다. 모듈 경로는 별도 프로세스인 `test_capa_core_edf`, `test_capa_ros_edf`, `test_edf.py`가 확인한다. 이 시험들은 장치(`CAPA_EDF_DEVICE`, 기본 `/dev/capa_edf`)를 열 수 없으면 `capa-edf:`로 건너뛰고, 다른 프로세스와 겹치지 않도록 `/proc/capa_edf`에서 빈 묶음을 골라 사용한다.
+
 ## 계약
 
 C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약속을 확인하는 양쪽 테스트를 함께 적는다. `scripts/check_contracts.py`는 적힌 테스트가 없거나 id가 겹치면 실패한다.
@@ -100,6 +102,7 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | X-049 | 마감 묶음의 stage가 고정한 CPU를 합친 수가 deadline_group_cpus이고, 묶음이 없거나 cpus가 없는 stage가 있으면 0이다 | `Deadline.AGroupCountsTheCpusItsStagesPin` | `test_a_group_counts_the_cpus_its_stages_pin` |
 | X-050 | 묶음이 CPU 하나가 아니면 마감 stage의 bind는 deadline-order의 판정을 바꾸지 않고 detail에 묶음의 CPU 수를 더한다 | `Deadline.ABindSaysWhenItsGroupRunsOnSeveralCpus` | `test_a_bind_says_when_its_group_runs_on_several_cpus` |
 | X-051 | 파일 전체의 preflight는 stage가 둘 이상인 마감 묶음이 CPU 여럿에 걸치면 묶음마다 deadline-group-cpus로 stage와 CPU를 보고한다. stage가 여섯 이상이면 Warn, 아니면 Info다 | `Hosts.ADeadlineGroupOnSeveralCpusIsNamedWithItsStages` | `test_preflight_names_a_deadline_group_on_several_cpus` |
+| X-052 | 쓸 수 있는 capa_edf 장치가 있으면 마감 stage의 bind는 모듈에 등록하고(deadline-order Ok `capa_edf group N, top T`), 스레드는 job이 없을 때 T + 1, job 하나일 때 T로 실행되며, `left()`는 커널이 반환한 값이다. 마감이 지난 job은 모듈이 세고, 스레드가 끝나면 등록이 해제된다 | `EdfModule.ABoundDeadlineStageRegistersAndLeavesWhenItsThreadEnds` | `test_a_bound_deadline_stage_is_a_job_of_the_module` |
 
 ### 2. 의도한 차이
 

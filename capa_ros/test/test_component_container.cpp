@@ -1,3 +1,4 @@
+#include "../../capa_core/test/edf_test_util.hpp"
 #include "../../capa_core/test/result_test_util.hpp"
 #include "capa/flux.hpp"
 #include "component_manager.hpp"

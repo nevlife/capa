@@ -1,4 +1,5 @@
 #include "capa/spec.hpp"
+#include "edf_test_util.hpp"
 #include "result_test_util.hpp"
 
 #include <gtest/gtest.h>
@@ -1707,12 +1708,30 @@ TEST(Deadline, VerifyFromOutsideFindsAMovingThreadAsDeclared)
 
 namespace
 {
+// Puts the device of edf_test_util.hpp back on exit: unsetting it would let a later test of this
+// process open /dev/capa_edf, which the process then keeps.
 struct EdfDeviceEnv
 {
-  explicit EdfDeviceEnv(const std::string & path) { ::setenv("CAPA_EDF_DEVICE", path.c_str(), 1); }
+  explicit EdfDeviceEnv(const std::string & path)
+  {
+    if (const char * was = std::getenv("CAPA_EDF_DEVICE")) {
+      before_ = was;
+    }
+    ::setenv("CAPA_EDF_DEVICE", path.c_str(), 1);
+  }
   EdfDeviceEnv(const EdfDeviceEnv &) = delete;
   auto operator=(const EdfDeviceEnv &) -> EdfDeviceEnv & = delete;
-  ~EdfDeviceEnv() { ::unsetenv("CAPA_EDF_DEVICE"); }
+  ~EdfDeviceEnv()
+  {
+    if (before_) {
+      ::setenv("CAPA_EDF_DEVICE", before_->c_str(), 1);
+    } else {
+      ::unsetenv("CAPA_EDF_DEVICE");
+    }
+  }
+
+private:
+  std::optional<std::string> before_;
 };
 
 // The finding of binding `/a` and the priorities the thread runs at in a scope 0 ms old and after.

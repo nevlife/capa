@@ -129,6 +129,12 @@ if(ament_cmake_FOUND)
     find_package(ament_cmake_gtest REQUIRED)
     ament_add_gtest(test_capa_core ${capa_core_test_srcs}
       ENV CAPA_RUN_DIR=${CAPA_TEST_RUN_DIR} CAPA_DAEMON_DIR=${CAPA_TEST_DAEMON_DIR})
+    # A process of its own: it opens the capa_edf device, which the other tests keep out.
+    ament_add_gtest(test_capa_core_edf test/test_edf.cpp
+      ENV CAPA_RUN_DIR=${CAPA_TEST_RUN_DIR} CAPA_DAEMON_DIR=${CAPA_TEST_DAEMON_DIR})
+    if(TARGET test_capa_core_edf)
+      target_link_libraries(test_capa_core_edf capa_core Threads::Threads)
+    endif()
     if(TARGET test_capa_core)
       target_link_libraries(test_capa_core capa_core Threads::Threads)
       target_compile_definitions(test_capa_core PRIVATE
@@ -190,6 +196,12 @@ else()
       CAPA_HOSTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/hosts")
     add_test(NAME test_capa_core COMMAND test_capa_core)
     set_tests_properties(test_capa_core PROPERTIES ENVIRONMENT
+      "CAPA_RUN_DIR=${CAPA_TEST_RUN_DIR};CAPA_DAEMON_DIR=${CAPA_TEST_DAEMON_DIR}")
+    add_executable(test_capa_core_edf test/test_edf.cpp)
+    target_link_libraries(test_capa_core_edf PRIVATE capa_core GTest::gtest GTest::gtest_main
+      Threads::Threads)
+    add_test(NAME test_capa_core_edf COMMAND test_capa_core_edf)
+    set_tests_properties(test_capa_core_edf PROPERTIES ENVIRONMENT
       "CAPA_RUN_DIR=${CAPA_TEST_RUN_DIR};CAPA_DAEMON_DIR=${CAPA_TEST_DAEMON_DIR}")
     if(NOT CAPA_FUZZER)
       add_test(NAME fuzz_spec_corpus COMMAND fuzz_spec)
