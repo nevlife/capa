@@ -9,15 +9,16 @@ capa 코드를 고치는 사람이 알아야 할 검사와 계약표다. 사용�
 | 언어 | 포맷 | 린트 |
 | --- | --- | --- |
 | C++ | clang-format | clang-tidy |
-| Rust(`capa_daemon`) | rustfmt | clippy `pedantic`, `-D warnings` |
+| Rust(`capa_core`, `capa_daemon`) | rustfmt | clippy `pedantic`, `-D warnings` |
 | Python | ruff-format | flake8(결함 부류), mypy |
 | Markdown | markdownlint `--fix` | markdownlint |
 | Shell | | shellcheck |
 | YAML | | yamllint |
 
 - clang-tidy는 결함 부류, C++ Core Guidelines, CERT 검사를 활성화하고, `.clang-tidy`에 이유를 적은 검사만 비활성화한다. 빌드가 생성한 `compile_commands.json`이 필요하다.
-- clippy는 bridge의 C++ 쪽도 컴파일한다. `unsafe` 블록에는 연산 하나만 넣고 `SAFETY:` 주석을 단다. 이런 블록은 bridge, 시그널 마스크(`signals.rs`), 커널 프로세스 이벤트 소켓(`procevents.rs`), 테스트(`tests/reconcile.rs`)에만 있다.
-- `Cargo.lock`이 바뀌면 cargo audit가 RustSec advisory DB와 대조한다. `cargo install cargo-audit`와 네트워크가 필요하다.
+- `unsafe` 블록에는 연산 하나만 넣고 `SAFETY:` 주석을 단다. 이런 블록은 Rust core의 시스템 호출(`capa_core/core/src/sys.rs`, `rt.rs`, `bind.rs`), C ABI(`capa_core/ffi`), capad의 시그널 마스크(`signals.rs`)와 커널 프로세스 이벤트 소켓(`procevents.rs`), 테스트(`tests/reconcile.rs`)에만 있다.
+- C 헤더 `capa_core/ffi/include/capa_ffi.h`는 손으로 쓴다. `capa_core/ffi/tests/header.rs`가 헤더의 함수 목록을 crate가 내보내는 함수와 비교하고, 구조체 배치와 상수를 C 컴파일러로 확인하고, 32비트보다 좁은 값 인자를 거절한다. aarch64에서 GCC는 `bool` 인자의 레지스터 상위 비트를 채우지 않고 Rust는 그것을 읽으므로, 플래그는 `int32_t`로 넘긴다.
+- `capa_core/Cargo.lock`이나 `capa_daemon/Cargo.lock`이 바뀌면 cargo audit가 RustSec advisory DB와 대조한다. `cargo install cargo-audit`와 네트워크가 필요하다.
 - mypy는 추적하는 stub `capa_py/capa/_capa.pyi`로 `capa` 전체를 검사한다.
 
 트리 전체에 걸친 검사는 셋이다.

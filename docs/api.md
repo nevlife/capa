@@ -4,7 +4,7 @@ capa는 데이터 경로에 있는 스레드에 OS 스케줄링(정책, 우선�
 
 | 패키지 | 내용 | 의존 |
 | --- | --- | --- |
-| `capa_core` | C++17, ROS 미사용. 체인 파일, 적용, 호스트 preflight, 되읽기, 확인 | yaml-cpp |
+| `capa_core` | ROS 미사용. 체인 파일, 적용, 호스트 preflight, 되읽기, 확인. 로직은 Rust, 헤더는 C++17 | Rust crate `yaml-rust2`, `libc` |
 | `capa_ros` | ROS 2 콜백 그룹 스레드용. flux `PartitionedExecutor`에 적용하는 같은 이름의 함수와 컴포넌트 컨테이너 `capa_component_container` | `capa_core`, `rclcpp`, flux(`flux_cpp`, `flux_components`) |
 | `capa_py` | Python. `capa`(`capa_core`의 이름), `capa.flux`(`capa/flux.hpp`의 이름), `capa` 명령 | `capa_core` |
 

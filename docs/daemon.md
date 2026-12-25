@@ -96,9 +96,9 @@ capad도 자기가 적용한 stage를 기록하므로, `capa status`에 capad가
 
 ## 빌드
 
-capad는 Rust로 작성했다. 설정 파일 읽기, 규칙, 판정은 모두 `capa_core`에 있고, capad는 `cxx` bridge(`src/ffi.rs`, `src/bridge.cpp`)로 그것을 호출한다. 그래서 파서는 하나다. colcon은 capad를 다른 패키지처럼 빌드한다. CMake가 `capa_core`를 찾아 그 라이브러리 목록을 cargo에 넘기고, 생성된 `capad`를 설치한다. `colcon test`는 `cargo test`를 실행한다.
+capad는 Rust로 작성했다. 설정 파일 읽기, 규칙, 판정은 모두 `capa_core`의 Rust crate(`capa_core/core`)에 있고, capad는 그 crate를 path 의존성으로 사용한다. 그래서 파서는 하나다. colcon은 capad를 다른 패키지처럼 빌드한다. CMake가 cargo를 실행하고 생성된 `capad`를 설치한다. `colcon test`는 `cargo test`를 실행한다.
 
-- rustup의 toolchain이 필요하다. `rust-toolchain.toml`이 버전을 1.98.1로 고정하고, `Cargo.toml`의 `rust-version`이 1.98 이상을 요구한다. 배포판 cargo는 `rust-toolchain.toml`을 읽지 않고 버전도 낮아서 빌드를 거절한다(Ubuntu 24.04 apt는 1.75, 26.04 apt는 1.93). CMake는 `PATH`보다 `$CARGO_HOME/bin`(기본 `~/.cargo/bin`)에서 cargo를 먼저 찾는다.
+- rustup의 toolchain이 필요하다. `capa_core`와 `capa_daemon`의 `rust-toolchain.toml`이 버전을 1.98.1로 고정하고, `Cargo.toml`의 `rust-version`이 1.98 이상을 요구한다. 배포판 cargo는 `rust-toolchain.toml`을 읽지 않고 버전도 낮아서 빌드를 거절한다(Ubuntu 24.04 apt는 1.75, 26.04 apt는 1.93). CMake는 `PATH`보다 `$CARGO_HOME/bin`(기본 `~/.cargo/bin`)에서 cargo를 먼저 찾는다.
 
   ```text
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- --default-toolchain 1.98.1

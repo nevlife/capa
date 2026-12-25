@@ -4,9 +4,9 @@
   <name>capa_core</name>
   <version>0.0.0</version>
   <description>
-    capa core. Pure C++17, ROS-free, standalone-buildable. Thread scheduling with host
-    preflight and read-back, and the chain declaration file that orders RT priorities along a
-    dataflow path.
+    capa core. ROS-free, standalone-buildable: a Rust crate holds the logic and a C++17 library
+    wraps its C ABI. Thread scheduling with host preflight and read-back, and the chain
+    declaration file that orders RT priorities along a dataflow path.
   </description>
   <maintainer email="nevlife000720@gmail.com">nevlife</maintainer>
   <license>MIT</license>

@@ -173,6 +173,7 @@ else()
     ${CMAKE_CURRENT_BINARY_DIR}/capa_coreConfigVersion.cmake
     COMPATIBILITY SameMajorVersion)
   install(FILES
+    cmake/capa_core-extras.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/capa_coreConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/capa_coreConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/capa_core)

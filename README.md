@@ -28,7 +28,7 @@ CAPA_SPEC=chain.yaml ros2 run capa_ros capa_component_container
 
 | 패키지 | 내용 |
 | --- | --- |
-| `capa_core` | C++17, ROS 없음. 체인 파일(`capa::Spec`), `bind`, `spawn`, `apply_checked`, `preflight`, `verify`, `verify_process` |
+| `capa_core` | ROS 없음. 로직은 Rust crate(`capa_core/core`)에 있고, C ABI(`capa_core/ffi`) 위의 C++17 래퍼가 헤더 `capa/*.hpp`를 제공한다. 체인 파일(`capa::Spec`), `bind`, `spawn`, `apply_checked`, `preflight`, `verify`, `verify_process` |
 | `capa_ros` | ROS 2 콜백 그룹 스레드용. flux `PartitionedExecutor` 그룹에 적용하는 같은 이름의 함수(`capa/flux.hpp`)와 컴포넌트 컨테이너 `capa_component_container` |
 | `capa_py` | 같은 이름의 Python(`capa`, `capa.flux`)과 `capa` 명령. `capa check`와 `capa status`는 데몬 없이 읽기만 한다([`docs/cli.md`](docs/cli.md)) |
 | `capa_daemon` | Rust로 작성한 `capad`. 파일이 이름으로 지정한 스레드(인터럽트, DDS, SDK 스레드)에 적용하고, RT 권한이 없는 프로세스의 `bind`를 대신 적용하고, reset 자식을 이동한다([`docs/daemon.md`](docs/daemon.md)) |
@@ -38,7 +38,7 @@ API는 [`docs/api.md`](docs/api.md)에, 호스트 지연 측정 방법은 [`docs
 
 ## 빌드
 
-ROS 2 Jazzy와 Lyrical을 지원한다. Python 모듈은 각 배포판의 Python(Jazzy 3.12, Lyrical 3.14)에서 시험했다. `capa_ros`와 `capa_example`은 flux를 사용하므로 flux와 같이 Linux 5.16 이상이 필요하다.
+ROS 2 Jazzy와 Lyrical을 지원한다. `capa_core`와 `capa_daemon`은 cargo로 빌드하므로 rustup의 toolchain이 필요하다([`docs/daemon.md`](docs/daemon.md) "빌드"). Python 모듈은 각 배포판의 Python(Jazzy 3.12, Lyrical 3.14)에서 시험했다. `capa_ros`와 `capa_example`은 flux를 사용하므로 flux와 같이 Linux 5.16 이상이 필요하다.
 
 ```bash
 git submodule update --init          # thirdparty/nanobind
@@ -48,7 +48,7 @@ colcon build --symlink-install
 colcon test
 ```
 
-`capa_core`는 ROS 없이도 빌드된다. `libyaml-cpp-dev`와 `libgtest-dev`를 설치하고 `cmake -S capa_core -B build`를 실행한다. 테스트를 빌드하지 않으려면 `-DBUILD_TESTING=OFF`를 주며, 이때는 `libgtest-dev`가 필요 없다. `-DCAPA_FUZZER=ON -DCMAKE_CXX_COMPILER=clang++`을 주면 libFuzzer용 `fuzz_spec`을 빌드하고, 주지 않으면 ctest가 같은 하니스를 고정 corpus로 실행한다.
+`capa_core`는 ROS 없이도 빌드된다. rustup과 `libgtest-dev`를 설치하고 `cmake -S capa_core -B build`를 실행한다. 테스트를 빌드하지 않으려면 `-DBUILD_TESTING=OFF`를 주며, 이때는 `libgtest-dev`가 필요 없다. `-DCAPA_FUZZER=ON -DCMAKE_CXX_COMPILER=clang++`을 주면 libFuzzer용 `fuzz_spec`을 빌드하고, 주지 않으면 ctest가 같은 하니스를 고정 corpus로 실행한다. libFuzzer가 계측하는 것은 C++ 래퍼와 하니스이고, Rust 파서는 계측하지 않는다.
 
 ### 사용하는 패키지에서 링크하기
 

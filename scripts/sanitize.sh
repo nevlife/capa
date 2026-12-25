@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# capad's tests under a sanitizer: nightly -Zsanitizer with std rebuilt the same way. Only the Rust
-# is instrumented; capa_core is linked as built, from CAPA_CORE_LINK (as capa_daemon/build.rs reads
-# it: capa_core's archive and what it needs, ':'-separated).
+# capad's tests under a sanitizer: nightly -Zsanitizer with std rebuilt the same way. capa's Rust
+# core (capa_core/core) is a dependency of the crate, so it is instrumented with it.
 #   scripts/sanitize.sh address|thread [extra cargo test arguments]
 set -eu
 cd "$(dirname "$0")/../capa_daemon"
 kind=${1:?address or thread}
 shift
-: "${CAPA_CORE_LINK:?set to the capa_core archive and its libraries}"
 toolchain=nightly-2026-10-05
 host=$(rustc "+$toolchain" -vV | sed -n 's/^host: //p')
 target=${SANITIZE_TARGET:-target}/$kind
