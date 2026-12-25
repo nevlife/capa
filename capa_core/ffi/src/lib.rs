@@ -4,8 +4,12 @@
 #![allow(non_camel_case_types)]
 #![allow(clippy::missing_safety_doc)]
 
+mod host;
 mod record;
 mod status;
+mod types;
 
+pub use host::*;
 pub use record::*;
 pub use status::*;
+pub use types::*;

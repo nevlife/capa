@@ -89,6 +89,48 @@ fn a_c_compiler_lays_the_structs_out_as_rust_does() {
     let structs = [
         layout!(capa_str { ptr, len }),
         layout!(capa_task { tid, start }),
+        layout!(capa_options {
+            policy,
+            priority,
+            cpus,
+            cpus_len,
+            children
+        }),
+        layout!(capa_stage {
+            node,
+            group,
+            holds_subscription,
+            holds_service,
+            name,
+            kind,
+            external,
+            expect_priority,
+            match_irq,
+            match_process,
+            match_arg,
+            match_thread,
+            children_cpus,
+            children_cpus_len,
+            opts,
+            strict,
+            deadline_ms,
+            deadline_step_ns,
+            deadline_group,
+            deadline_group_cpus,
+            chain
+        }),
+        layout!(capa_thread_state {
+            policy,
+            priority,
+            cpus,
+            cpus_len,
+            reset_on_fork
+        }),
+        layout!(capa_finding {
+            id,
+            verdict,
+            detail
+        }),
         layout!(capa_record_entry {
             node,
             group,

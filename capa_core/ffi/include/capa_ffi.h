@@ -34,6 +34,78 @@ const char * capa_last_error(void);
 int32_t capa_last_errno(void);
 void capa_string_free(char * s);
 
+/* The C++ structs. Enums are their C++ numbers; an unknown one is CAPA_INVALID_ARGUMENT. */
+
+typedef struct capa_options
+{
+  uint32_t policy;
+  int32_t priority;
+  const uint32_t * cpus;
+  size_t cpus_len;
+  uint32_t children;
+} capa_options;
+
+typedef struct capa_stage
+{
+  capa_str node;
+  capa_str group;
+  capa_str holds_subscription;
+  capa_str holds_service;
+  capa_str name;
+  uint32_t kind;
+  bool external;
+  int32_t expect_priority;
+  capa_str match_irq;
+  capa_str match_process;
+  capa_str match_arg;
+  capa_str match_thread;
+  const uint32_t * children_cpus;
+  size_t children_cpus_len;
+  capa_options opts;
+  uint32_t strict;
+  int64_t deadline_ms;
+  int64_t deadline_step_ns;
+  int32_t deadline_group;
+  int32_t deadline_group_cpus;
+  capa_str chain;
+} capa_stage;
+
+typedef struct capa_thread_state
+{
+  int32_t policy;
+  int32_t priority;
+  const uint32_t * cpus;
+  size_t cpus_len;
+  bool reset_on_fork;
+} capa_thread_state;
+
+typedef struct capa_finding
+{
+  capa_str id;
+  uint32_t verdict;
+  capa_str detail;
+} capa_finding;
+
+typedef struct capa_report capa_report;
+
+void capa_report_free(capa_report * r);
+size_t capa_report_len(const capa_report * r);
+bool capa_report_finding(const capa_report * r, size_t i, capa_finding * out);
+
+/* Host */
+
+capa_status capa_host_preflight(
+  capa_str root, int32_t tid, const capa_options * opts, int32_t control_priority, uint32_t strict,
+  capa_report ** out);
+capa_status capa_host_preflight_spec(
+  capa_str root, const capa_stage * stages, size_t n, const size_t * chain_items,
+  const size_t * chain_lens, size_t nchains, capa_report ** out);
+capa_status capa_host_verify_now(
+  capa_str root, int32_t tid, const capa_thread_state * st, capa_report ** out);
+capa_status capa_host_verify_window(
+  const capa_stage * st, int32_t tid, int64_t window_ms, capa_report ** out);
+char * capa_host_blocking_layers(void);
+
 /* Records */
 
 #define CAPA_WRITER_BIND 0

@@ -69,7 +69,7 @@ static_assert(kMaxCpus == CPU_SETSIZE, "cpu id validation must match the kernel 
 
 auto refusal(int tid, int err) -> std::string
 {
-  const std::string layers = err == EPERM ? host::blocking_layers(host::Fs{}) : std::string();
+  const std::string layers = err == EPERM ? host::blocking_layers() : std::string();
   return (tid != 0 && err == EPERM ? "; setting a thread of another user needs CAP_SYS_NICE"
                                    : "; capa::preflight() explains this host") +
          (layers.empty() ? "" : "; in the way: " + layers);

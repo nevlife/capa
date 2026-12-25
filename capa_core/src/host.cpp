@@ -1,23 +1,29 @@
 #include "host.hpp"
 
+#include "ffi.hpp"
 #include "parse_number.hpp"
 
-#include <dirent.h>
 #include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <cctype>
 #include <sstream>
 #include <string_view>
 
 namespace capa::host
 {
 
+namespace
+{
+auto contains(const Cpus & set, std::uint32_t cpu) -> bool
+{
+  return std::find(set.begin(), set.end(), cpu) != set.end();
+}
+}  // namespace
+
 auto Fs::read(const std::string & p) const -> std::optional<std::string>
 {
-  const int fd = ::open(path(p).c_str(), O_RDONLY | O_CLOEXEC);
+  const int fd = ::open((root_ + p).c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) {
     return std::nullopt;
   }
@@ -32,32 +38,6 @@ auto Fs::read(const std::string & p) const -> std::optional<std::string>
     return std::nullopt;
   }
   return out;
-}
-
-auto Fs::list(const std::string & dir) const -> std::vector<std::string>
-{
-  std::vector<std::string> out;
-  DIR * d = ::opendir(path(dir).c_str());
-  if (d == nullptr) {
-    return out;
-  }
-  while (const dirent * e = ::readdir(d)) {
-    const std::string name = e->d_name;
-    if (name != "." && name != "..") {
-      out.push_back(name);
-    }
-  }
-  ::closedir(d);
-  std::sort(out.begin(), out.end());
-  return out;
-}
-
-auto Fs::exists(const std::string & p) const -> bool
-{
-  struct stat st
-  {
-  };
-  return ::stat(path(p).c_str(), &st) == 0;
 }
 
 auto trimmed(std::string s) -> std::string
@@ -94,88 +74,9 @@ auto parse_cpu_list(const std::string & text) -> Cpus
   return out;
 }
 
-// "ff,ffffffff": 32-bit hex words, most significant first.
-auto parse_cpu_mask(const std::string & text) -> Cpus
-{
-  std::string hex;
-  for (char ch : trimmed(text)) {
-    if (ch != ',') {
-      hex += ch;
-    }
-  }
-  Cpus out;
-  std::uint32_t bit = 0;
-  for (auto it = hex.rbegin(); it != hex.rend(); ++it, bit += 4) {
-    const int v = std::isxdigit(static_cast<unsigned char>(*it)) != 0
-                    ? std::stoi(std::string(1, *it), nullptr, 16)
-                    : 0;
-    for (std::uint32_t b = 0; b < 4; ++b) {
-      if ((v >> b) & 1) {
-        out.push_back(bit + b);
-      }
-    }
-  }
-  return out;
-}
-
-auto contains(const Cpus & set, std::uint32_t cpu) -> bool
-{
-  return std::find(set.begin(), set.end(), cpu) != set.end();
-}
-
 auto overlap(const Cpus & a, const Cpus & b) -> bool
 {
   return std::any_of(a.begin(), a.end(), [&](auto c) { return contains(b, c); });
-}
-
-auto join(const Cpus & cpus) -> std::string
-{
-  std::string out;
-  for (auto c : cpus) {
-    out += (out.empty() ? "" : ",") + std::to_string(c);
-  }
-  return out;
-}
-
-auto field(const std::string & text, const std::string & key) -> std::optional<std::string>
-{
-  const std::string needle = key + ":";
-  std::size_t pos = text.find(needle);
-  while (pos != 0 && pos != std::string::npos && text[pos - 1] != '\n') {
-    pos = text.find(needle, pos + 1);
-  }
-  if (pos == std::string::npos) {
-    return std::nullopt;
-  }
-  const std::size_t begin = pos + needle.size();
-  const std::size_t end = text.find('\n', begin);
-  return trimmed(text.substr(begin, end == std::string::npos ? std::string::npos : end - begin));
-}
-
-auto boot_param(const std::string & cmdline, const std::string & key) -> std::optional<std::string>
-{
-  const std::string needle = key + "=";
-  std::size_t pos = cmdline.find(needle);
-  while (pos != std::string::npos) {
-    if (pos == 0 || cmdline[pos - 1] == ' ') {
-      const std::size_t start = pos + needle.size();
-      const std::size_t end = cmdline.find_first_of(" \n", start);
-      return cmdline.substr(start, end == std::string::npos ? std::string::npos : end - start);
-    }
-    pos = cmdline.find(needle, pos + 1);
-  }
-  return std::nullopt;
-}
-
-auto words(const std::string & text) -> std::vector<std::string>
-{
-  std::vector<std::string> out;
-  std::istringstream in(text);
-  std::string w;
-  while (in >> w) {
-    out.push_back(w);
-  }
-  return out;
 }
 
 auto list_some(const std::vector<std::string> & items, std::size_t most) -> std::string
@@ -190,109 +91,75 @@ auto list_some(const std::vector<std::string> & items, std::size_t most) -> std:
   return out;
 }
 
-namespace
+auto blocking_layers() -> std::string
 {
-constexpr unsigned kPfKthread = 0x00200000;
-}
-
-auto task(const Fs & fs, int pid, int tid) -> std::optional<Task>
-{
-  const std::string dir = "/proc/" + std::to_string(pid) + "/task/" + std::to_string(tid);
-  const auto stat = fs.read(dir + "/stat");
-  const auto status = fs.read(dir + "/status");
-  if (!stat || !status) {
-    return std::nullopt;
-  }
-  const auto open = stat->find('(');
-  const auto close = stat->rfind(')');
-  if (open == std::string::npos || close == std::string::npos || close < open) {
-    return std::nullopt;
-  }
-  const auto f = words(stat->substr(close + 1));
-  if (f.size() < 39) {
-    return std::nullopt;
-  }
-  Task t;
-  t.pid = pid;
-  t.tid = tid;
-  t.comm = stat->substr(open + 1, close - open - 1);
-  t.kernel = (std::stoul(f[6]) & kPfKthread) != 0;
-  t.minflt = std::stoull(f[7]);
-  t.majflt = std::stoull(f[9]);
-  t.prio = std::stoi(f[15]);
-  t.rt_priority = std::stoi(f[37]);
-  t.policy = std::stoi(f[38]);
-  t.cpus = parse_cpu_list(field(*status, "Cpus_allowed_list").value_or(""));
-  return t;
-}
-
-auto tasks(const Fs & fs, bool every_thread) -> std::vector<Task>
-{
-  std::vector<Task> out;
-  for (const auto & p : fs.list("/proc")) {
-    const auto pid = detail::parse_number<int>(p);
-    if (!pid) {
-      continue;
-    }
-    std::vector<int> tids{*pid};
-    if (every_thread) {
-      tids.clear();
-      for (const auto & t : fs.list("/proc/" + p + "/task")) {
-        if (const auto tid = detail::parse_number<int>(t)) {
-          tids.push_back(*tid);
-        }
-      }
-    }
-    for (int tid : tids) {
-      if (auto t = task(fs, *pid, tid)) {
-        out.push_back(std::move(*t));
-      }
-    }
-  }
+  char * s = capa_host_blocking_layers();
+  std::string out = s;
+  capa_string_free(s);
   return out;
 }
 
-auto cgroup_dir(const Fs & fs, int pid) -> std::string
+void preflight_into(
+  Report & rep, const Fs & fs, int tid, const Options & opts, int control, Strictness strict)
 {
-  const auto text = fs.read("/proc/" + (pid == 0 ? "self" : std::to_string(pid)) + "/cgroup");
-  if (!text) {
-    return {};
-  }
-  std::istringstream lines(*text);
-  std::string line;
-  while (std::getline(lines, line)) {
-    if (line.rfind("0::", 0) == 0) {
-      const std::string rel = line.substr(3);
-      return "/sys/fs/cgroup" + (rel == "/" ? "" : rel);
-    }
-  }
-  return {};
+  const capa_options o = ffi::options(opts);
+  capa_report * r = nullptr;
+  ffi::expect_ok(capa_host_preflight(
+    ffi::view(fs.root()), tid, &o, control, static_cast<std::uint32_t>(strict), &r));
+  ffi::append(rep, r);
 }
 
-auto cgroup_chain(const std::string & dir) -> std::vector<std::string>
+auto preflight_spec(const Fs & fs, const Spec & spec) -> Report
 {
-  std::vector<std::string> out;
-  std::string d = dir;
-  while (d.size() >= std::string("/sys/fs/cgroup").size()) {
-    out.push_back(d);
-    if (d == "/sys/fs/cgroup") {
-      break;
-    }
-    d = d.substr(0, d.rfind('/'));
+  std::vector<capa_stage> stages;
+  stages.reserve(spec.stages().size());
+  for (const Stage & s : spec.stages()) {
+    stages.push_back(ffi::stage(s));
   }
-  return out;
+  std::vector<std::size_t> items;
+  std::vector<std::size_t> lens;
+  for (const auto & chain : detail::chains(spec)) {
+    items.insert(items.end(), chain.begin(), chain.end());
+    lens.push_back(chain.size());
+  }
+  capa_report * r = nullptr;
+  ffi::expect_ok(capa_host_preflight_spec(
+    ffi::view(fs.root()), stages.data(), stages.size(), items.data(), lens.data(), lens.size(),
+    &r));
+  Report rep;
+  ffi::append(rep, r);
+  return rep;
 }
 
-auto isolated_cpus(const Fs & fs) -> Cpus
+void verify_now(Report & rep, const Fs & fs, int tid, const ThreadState & st)
 {
-  Cpus out = parse_cpu_list(fs.read("/sys/devices/system/cpu/isolated").value_or(""));
-  for (auto c : parse_cpu_list(fs.read("/sys/fs/cgroup/cpuset.cpus.isolated").value_or(""))) {
-    if (!contains(out, c)) {
-      out.push_back(c);
-    }
-  }
-  std::sort(out.begin(), out.end());
-  return out;
+  const capa_thread_state s = ffi::thread_state(st);
+  capa_report * r = nullptr;
+  ffi::expect_ok(capa_host_verify_now(ffi::view(fs.root()), tid, &s, &r));
+  ffi::append(rep, r);
+}
+
+void verify_window(Report & rep, const Stage & stage, int tid, std::chrono::milliseconds window)
+{
+  const capa_stage s = ffi::stage(stage);
+  capa_report * r = nullptr;
+  ffi::expect_ok(capa_host_verify_window(&s, tid, window.count(), &r));
+  ffi::append(rep, r);
 }
 
 }  // namespace capa::host
+
+namespace capa
+{
+
+auto preflight(const Spec & spec) -> Report
+{
+  return host::preflight_spec(host::Fs{}, spec);
+}
+
+auto detail::preflight_at(const std::string & root, const Spec & spec) -> Report
+{
+  return host::preflight_spec(host::Fs(root), spec);
+}
+
+}  // namespace capa

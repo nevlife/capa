@@ -83,9 +83,7 @@ install(FILES ${CAPA_FFI_LIB} DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(FILES ffi/include/capa_ffi.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 add_library(capa_core
-  src/counters.cpp
   src/host.cpp
-  src/preflight.cpp
   src/record.cpp
   src/rt.cpp
   src/spec.cpp)
