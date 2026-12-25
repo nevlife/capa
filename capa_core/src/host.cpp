@@ -91,24 +91,6 @@ auto list_some(const std::vector<std::string> & items, std::size_t most) -> std:
   return out;
 }
 
-auto blocking_layers() -> std::string
-{
-  char * s = capa_host_blocking_layers();
-  std::string out = s;
-  capa_string_free(s);
-  return out;
-}
-
-void preflight_into(
-  Report & rep, const Fs & fs, int tid, const Options & opts, int control, Strictness strict)
-{
-  const capa_options o = ffi::options(opts);
-  capa_report * r = nullptr;
-  ffi::expect_ok(capa_host_preflight(
-    ffi::view(fs.root()), tid, &o, control, static_cast<std::uint32_t>(strict), &r));
-  ffi::append(rep, r);
-}
-
 auto preflight_spec(const Fs & fs, const Spec & spec) -> Report
 {
   capa_report * r = nullptr;

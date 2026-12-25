@@ -6,6 +6,7 @@ mod error;
 pub mod host;
 pub mod preflight;
 pub mod record;
+pub mod rt;
 pub mod spec;
 mod sys;
 mod types;

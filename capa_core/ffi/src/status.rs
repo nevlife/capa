@@ -41,7 +41,6 @@ pub(crate) fn status_of(e: &Error) -> capa_status {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn status(r: Result<(), Error>) -> capa_status {
     match r {
         Ok(()) => capa_status::CAPA_OK,

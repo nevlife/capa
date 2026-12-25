@@ -6,12 +6,14 @@
 
 mod host;
 mod record;
+mod rt;
 mod spec;
 mod status;
 mod types;
 
 pub use host::*;
 pub use record::*;
+pub use rt::*;
 pub use spec::*;
 pub use status::*;
 pub use types::*;

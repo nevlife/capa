@@ -96,15 +96,38 @@ bool capa_report_finding(const capa_report * r, size_t i, capa_finding * out);
 
 /* Host */
 
-capa_status capa_host_preflight(
-  capa_str root, int32_t tid, const capa_options * opts, int32_t control_priority, uint32_t strict,
-  capa_report ** out);
 capa_status capa_host_preflight_spec(capa_str root, const capa_spec * s, capa_report ** out);
 capa_status capa_host_verify_now(
   capa_str root, int32_t tid, const capa_thread_state * st, capa_report ** out);
 capa_status capa_host_verify_window(
   const capa_stage * st, int32_t tid, int64_t window_ms, capa_report ** out);
-char * capa_host_blocking_layers(void);
+
+/* Apply and read back */
+
+#define CAPA_MAX_CPUS 1024
+
+typedef struct capa_observed
+{
+  int32_t policy;
+  int32_t priority;
+  bool reset_on_fork;
+  size_t cpus_len;
+  uint32_t cpus[CAPA_MAX_CPUS];
+} capa_observed;
+
+capa_status capa_options_validate(const capa_options * opts);
+capa_status capa_apply_to(int32_t tid, const capa_options * opts);
+void capa_current(capa_observed * out);
+int32_t capa_this_tid(void);
+capa_status capa_observe(int32_t tid, capa_observed * out);
+capa_status capa_preflight_at(
+  capa_str root, int32_t tid, const capa_options * opts, int32_t control_priority, uint32_t strict,
+  capa_report ** out);
+char * capa_mismatch(const capa_options * opts, const capa_thread_state * got);
+capa_status capa_apply_checked_to(
+  int32_t tid, const capa_options * opts, uint32_t strict, int32_t control_priority,
+  capa_report ** out);
+char * capa_report_text(const capa_finding * findings, size_t n);
 
 /* Chain file */
 

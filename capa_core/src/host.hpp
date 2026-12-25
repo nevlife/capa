@@ -34,12 +34,6 @@ auto parse_cpu_list(const std::string & text) -> Cpus;
 auto overlap(const Cpus & a, const Cpus & b) -> bool;
 auto list_some(const std::vector<std::string> & items, std::size_t most) -> std::string;
 
-// Seccomp, LSM label and hidepid of this process: what can refuse an RT request besides
-// permission. Empty when none applies.
-auto blocking_layers() -> std::string;
-
-void preflight_into(
-  Report & rep, const Fs & fs, int tid, const Options & opts, int control, Strictness strict);
 auto preflight_spec(const Fs & fs, const Spec & spec) -> Report;
 
 void verify_now(Report & rep, const Fs & fs, int tid, const ThreadState & st);
