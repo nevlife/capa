@@ -1,0 +1,18 @@
+[package]
+name = "capa_ffi"
+description = "C ABI over capa_core, for the C++ headers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+capa_core = { path = "../core" }
+libc = "0.2"
+
+[lints]
+workspace = true

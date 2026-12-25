@@ -1,0 +1,14 @@
+[package]
+name = "capa_core"
+description = "capa's logic: the chain file, its rules, preflight, apply and read-back, the records"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

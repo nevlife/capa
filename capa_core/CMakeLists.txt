@@ -1,8 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(capa_core VERSION 0.0.0 LANGUAGES CXX)
 
-# capa_core is the ROS-free C++17 core: thread scheduling and the chain declaration file.
-#   - standalone:  cmake -S . -B build   (needs libyaml-cpp-dev; exports find_package(capa_core))
+# capa_core is the ROS-free core: thread scheduling and the chain declaration file. The logic is the
+# Rust crate core/, reached through the C ABI of ffi/ (libcapa_ffi.so, ffi/include/capa_ffi.h); the
+# C++17 library here wraps it.
+#   - standalone:  cmake -S . -B build   (needs rustup and libyaml-cpp-dev; exports
+#                  find_package(capa_core))
 #   - colcon:      built as an ament_cmake package inside a ROS 2 workspace
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -51,6 +54,34 @@ if(CAPA_FUZZER)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+# rustup's cargo, which reads rust-toolchain.toml. Always runs; cargo decides what is out of date.
+# MAKEFLAGS and MFLAGS name make's jobserver pipes, which a custom target's command does not inherit.
+set(cargo_home $ENV{CARGO_HOME})
+if(NOT cargo_home)
+  set(cargo_home $ENV{HOME}/.cargo)
+endif()
+find_program(CARGO cargo PATHS ${cargo_home}/bin NO_DEFAULT_PATH)
+if(NOT CARGO)
+  message(FATAL_ERROR "rustup's cargo not found under ${cargo_home}/bin: install rustup")
+endif()
+set(CARGO_DIR ${CMAKE_CURRENT_BINARY_DIR}/cargo)
+set(CAPA_FFI_LIB ${CARGO_DIR}/release/libcapa_ffi.so)
+add_custom_target(capa_ffi_cargo ALL
+  COMMAND ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS --unset=MFLAGS
+    CARGO_TARGET_DIR=${CARGO_DIR} PATH=${cargo_home}/bin:$ENV{PATH}
+    ${CARGO} build --release --locked -p capa_ffi
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+  BYPRODUCTS ${CAPA_FFI_LIB}
+  USES_TERMINAL
+  COMMENT "cargo build capa_ffi")
+add_library(capa_ffi_build SHARED IMPORTED)
+set_target_properties(capa_ffi_build PROPERTIES
+  IMPORTED_LOCATION ${CAPA_FFI_LIB}
+  IMPORTED_SONAME libcapa_ffi.so
+  INTERFACE_INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/ffi/include)
+install(FILES ${CAPA_FFI_LIB} DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(FILES ffi/include/capa_ffi.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
 add_library(capa_core
   src/counters.cpp
   src/host.cpp
@@ -59,6 +90,11 @@ add_library(capa_core
   src/rt.cpp
   src/spec.cpp)
 target_link_libraries(capa_core PRIVATE ${CAPA_YAML_CPP_TARGET})
+# One copy of the core per process, however many libraries link this archive: the stage claims, the
+# records and the deadline counts are per process. capa_core::ffi is cmake/capa_core-extras.cmake's.
+target_link_libraries(capa_core PUBLIC
+  $<BUILD_INTERFACE:capa_ffi_build> $<INSTALL_INTERFACE:capa_core::ffi>)
+add_dependencies(capa_core capa_ffi_cargo)
 add_library(capa::core ALIAS capa_core)
 # PIC so this static lib can be linked into shared objects (capa_py's nanobind module).
 set_target_properties(capa_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -124,9 +160,19 @@ if(ament_cmake_FOUND)
       add_test(NAME capa_edf_header COMMAND ${CMAKE_COMMAND} -E compare_files
         ${CAPA_EDF_HEADER} ${CMAKE_CURRENT_SOURCE_DIR}/src/capa_edf.h)
     endif()
+    # The Rust tests, the header's check included, in the release profile cargo already built.
+    find_package(ament_cmake_test REQUIRED)
+    ament_add_test(capa_core_cargo_test
+      COMMAND ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS --unset=MFLAGS
+        CARGO_TARGET_DIR=${CARGO_DIR} PATH=${cargo_home}/bin:$ENV{PATH}
+        ${CARGO} test --release --locked
+      GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+      TIMEOUT 600
+      ENV CAPA_RUN_DIR=${CAPA_TEST_RUN_DIR} CAPA_DAEMON_DIR=${CAPA_TEST_DAEMON_DIR})
   endif()
 
-  ament_package()
+  ament_package(CONFIG_EXTRAS cmake/capa_core-extras.cmake)
 else()
   include(CMakePackageConfigHelpers)
   install(TARGETS capa_core

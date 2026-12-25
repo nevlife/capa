@@ -9,9 +9,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
+name = "capa_core"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "capa_ffi"
+version = "0.0.0"
+dependencies = [
+ "capa_core",
+ "libc",
+]
+
+[[package]]
 name = "capad"
 version = "0.0.0"
 dependencies = [
+ "capa_ffi",
  "cxx",
  "cxx-build",
  "libc",

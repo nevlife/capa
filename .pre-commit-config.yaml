@@ -65,6 +65,20 @@ repos:
         files: ^capa_daemon/
         pass_filenames: false
 
+      - id: rustfmt-core
+        name: rustfmt (capa_core)
+        entry: bash -c 'cd capa_core && cargo fmt --all --check'
+        language: system
+        files: ^capa_core/(core/|ffi/|Cargo)
+        pass_filenames: false
+
+      - id: clippy-core
+        name: clippy (capa_core)
+        entry: bash -c 'cd capa_core && cargo clippy --all-targets --locked -- -D warnings'
+        language: system
+        files: ^capa_core/(core/|ffi/|Cargo)
+        pass_filenames: false
+
       # Only when the lock file changes: each run fetches the RustSec advisory database.
       # Needs `cargo install cargo-audit` and the network. Without GIT_INDEX_FILE, which git sets
       # for the hook: cargo audit's checkout of the database would write over this index.
@@ -73,6 +87,13 @@ repos:
         entry: bash -c 'cd capa_daemon && env -u GIT_INDEX_FILE cargo audit --deny warnings'
         language: system
         files: ^capa_daemon/Cargo\.lock$
+        pass_filenames: false
+
+      - id: cargo-audit-core
+        name: cargo audit (capa_core/Cargo.lock against RustSec)
+        entry: bash -c 'cd capa_core && env -u GIT_INDEX_FILE cargo audit --deny warnings'
+        language: system
+        files: ^capa_core/Cargo\.lock$
         pass_filenames: false
 
       - id: flake8

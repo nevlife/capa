@@ -14,6 +14,8 @@ name = "capad"
 path = "src/main.rs"
 
 [dependencies]
+# The C ABI the C++ half of the bridge calls through capa_core's archive.
+capa_ffi = { path = "../capa_core/ffi" }
 cxx = "1"
 libc = "0.2"
 
