@@ -33,14 +33,16 @@ namespace
 using namespace std::chrono_literals;
 using Imu = sensor_msgs::flux_msg::Imu;
 
-// One chain of 40 ms on one stage: a step is 4 ms, so a fresh frame runs 4 below the stage's 20
-// and one 38 ms old at 20.
+// One chain of 4 s on one stage: a step is 400 ms, so a fresh frame runs 4 below the stage's 20
+// and one 3.8 s old at 20. Long, because a frame stays fresh only while it reaches its callback
+// within 2.4 s, and the test thread that stamps and sends it may be descheduled on a busy host (a
+// 40 ms deadline failed so under TSan).
 constexpr const char * kSpec = R"(
 capa:
   chains:
     c:
       target: soft
-      deadline_ms: 40
+      deadline_ms: 4000
       stages:
         - {node: /dlh_node, group: work, policy: fifo, priority: 20}
 )";
@@ -176,7 +178,7 @@ TEST_F(DeadlineHook, AFluxCallbackRunsAtThePriorityItsFramesStampGives)
     [this](const flux::Frame &) {
       record(capa::current().priority);
       {
-        const capa::DeadlineScope inner(38ms);
+        const capa::DeadlineScope inner(3800ms);
         record(capa::current().priority);
       }
       record(capa::current().priority);
@@ -190,7 +192,7 @@ TEST_F(DeadlineHook, AFluxCallbackRunsAtThePriorityItsFramesStampGives)
   spin(ex, {&sub});
   send(pub, 0ms);
   ASSERT_TRUE(ran(3));
-  send(pub, 38ms);
+  send(pub, 3800ms);
   ASSERT_TRUE(ran(6));
   stop();
   EXPECT_EQ(at(), (std::vector<int>{16, 20, 16, 20, 20, 20}));
@@ -220,7 +222,7 @@ TEST_F(DeadlineHook, AFrameWithoutAStampRunsAtTheStagesPriorityAndIsCounted)
   EXPECT_EQ(capa::flux::unstamped(stage()) - before, 2U);
 }
 
-// A fresh frame beside one 38 ms old: the old one decides.
+// A fresh frame beside one 3.8 s old: the old one decides.
 TEST_F(DeadlineHook, AJoinRunsByItsOldestStamp)
 {
   auto pa = imu_pub("join_a");
@@ -234,7 +236,7 @@ TEST_F(DeadlineHook, AJoinRunsByItsOldestStamp)
   must(capa::flux::bind(ex, *node(), group(), "work"));
   spin(ex, {&a, &b});
   send(pa, 0ms);
-  send(pb, 38ms);
+  send(pb, 3800ms);
   ASSERT_TRUE(ran(1));
   send(pa, 0ms);
   send(pb, 0ms);
@@ -260,7 +262,7 @@ TEST_F(DeadlineHook, AJoinsLatestInputDoesNotSetTheAge)
   must(capa::flux::bind(ex, *node(), group(), "work"));
   const std::uint64_t before = capa::flux::unstamped(stage());
   spin(ex, {&a, &pose});
-  send(pp, 200ms);
+  send(pp, 20s);
   send(pa, 0ms);
   ASSERT_TRUE(ran(1));
   auto unset = Imu::build__(pa);
@@ -314,9 +316,9 @@ TEST_F(DeadlineHook, ACallbackPastItsDeadlineIsCountedAndSeesItsTimeLeft)
   must(capa::flux::bind(ex, *node(), group(), "work"));
   const std::uint64_t before = capa::flux::late(stage());
   spin(ex, {&sub});
-  send(pub, 10ms);
+  send(pub, 1s);
   ASSERT_TRUE(ran(2));
-  send(pub, 60ms);
+  send(pub, 6s);
   ASSERT_TRUE(ran(4));
   stop();
   EXPECT_EQ(at(), (std::vector<int>{16, 1, 20, -1}));

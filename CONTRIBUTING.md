@@ -38,7 +38,7 @@ preflight 판정은 `capa_core/test/hosts`의 손으로 쓴 호스트 스냅샷�
 - 문서의 yaml 블록 읽기
 - fuzz corpus와 위의 문서 검사 셋
 
-`-DCAPA_SANITIZER=thread`(또는 `address,undefined`)는 `capa_core`를 sanitizer로 빌드한다.
+`-DCAPA_SANITIZER=thread`(또는 `address,undefined`)는 `capa_core`의 C++ 부분(얇은 래퍼와 시험)을 sanitizer로 빌드한다. Rust core(`libcapa_ffi.so`)는 이 빌드에서 계측되지 않는다. Rust core와 capad의 시험은 `scripts/sanitize.sh address|thread`가 Rust sanitizer로 돌린다.
 
 마감 시험의 결과는 호스트에 capa_edf 모듈이 로드되었는지에 따라 달라진다. 그래서 다섯 단계를 확인하는 시험 프로세스는 시작할 때 `CAPA_EDF_DEVICE`를 없는 경로로 둔다(`capa_core/test/edf_test_util.hpp`, `capa_py/test/conftest.py`). 프로세스는 처음 연 장치를 계속 쓰므로, 장치를 바꾸는 시험은 이전 값을 되돌린다. 모듈 경로는 별도 프로세스인 `test_capa_core_edf`, `test_capa_ros_edf`, `test_edf.py`가 확인한다. 이 시험들은 장치(`CAPA_EDF_DEVICE`, 기본 `/dev/capa_edf`)를 열 수 없으면 `capa-edf:`로 건너뛰고, 다른 프로세스와 겹치지 않도록 `/proc/capa_edf`에서 빈 묶음을 골라 사용한다.
 

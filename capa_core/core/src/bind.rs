@@ -970,6 +970,45 @@ mod tests {
         .expect("the thread ends");
     }
 
+    /// Group threads binding at once, as a container's do: each takes its own stage and tries for
+    /// one they all want, and exits while the others still bind. `scripts/sanitize.sh thread` runs
+    /// it where this crate's locks are seen; the C++ sanitizer builds do not see them.
+    #[test]
+    fn threads_that_bind_at_once_hold_one_stage_each() {
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 20;
+        let stage = |name: String, deadline_ms: i64| Stage {
+            node: "/bind_threads".to_owned(),
+            name,
+            deadline_ms,
+            deadline_step_ns: 1_000_000,
+            ..Stage::default()
+        };
+        let threads: Vec<_> = (0..THREADS)
+            .map(|t| {
+                std::thread::spawn(move || {
+                    let me = rt::this_tid();
+                    for round in 0..ROUNDS {
+                        // With a deadline, the bind also takes the stage's counts and the device.
+                        let deadline = if round % 2 == 0 { 40 } else { 0 };
+                        let own = stage(format!("bind_threads_{t}"), deadline);
+                        apply_checked_stage(&own).expect("nobody else holds this stage");
+                        let s = scope_begin(0);
+                        scope_end(&s);
+                        match apply_checked_stage(&stage("bind_threads_all".to_owned(), 0)) {
+                            Ok(_) => assert_eq!(held_by().get("bind_threads_all"), Some(&me)),
+                            Err(e) => assert_eq!(e.kind, crate::ErrorKind::InvalidArgument, "{e}"),
+                        }
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().expect("a binding thread ends");
+        }
+        assert!(held_by().keys().all(|k| !k.starts_with("bind_threads")));
+    }
+
     #[test]
     fn a_stamp_ages_against_now_and_never_below_zero() {
         assert_eq!(stamp_age(Some(10), 25), (Some(15), false));

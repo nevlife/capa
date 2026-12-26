@@ -422,10 +422,11 @@ def test_bind_declared_refuses_two_stages_on_the_node_thread(node, tmp_path, mon
         capa.flux.bind_declared(flux.PartitionedExecutor(), node)
 
 
-# One chain of 40 ms on one stage: a step is 4 ms, so a fresh frame runs 4 below the stage's 20
-# and one 38 ms old at 20. The callbacks never call capa.
+# One chain of 4 s on one stage: a step is 400 ms, so a fresh frame runs 4 below the stage's 20
+# and one 3.8 s old at 20. Long, so that a frame sent by a descheduled test thread is still fresh.
+# The callbacks never call capa.
 DEADLINE = (
-    "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 40\n      stages:\n"
+    "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 4000\n      stages:\n"
     "        - {node: /flux_rt_test, group: work, policy: fifo, priority: 20}\n"
 )
 
@@ -485,7 +486,7 @@ def test_a_flux_callback_runs_at_the_priority_its_frames_stamp_gives(node, deadl
 
     def callback(_frame):
         at.append(capa.current().priority)
-        with capa.DeadlineScope(timedelta(milliseconds=38)):
+        with capa.DeadlineScope(timedelta(milliseconds=3800)):
             at.append(capa.current().priority)
         at.append(capa.current().priority)
 
@@ -499,7 +500,7 @@ def test_a_flux_callback_runs_at_the_priority_its_frames_stamp_gives(node, deadl
     try:
         _stamped(node, pub, Imu, 0)
         assert _until(lambda: len(at) == 3)
-        _stamped(node, pub, Imu, 0.038)
+        _stamped(node, pub, Imu, 3.8)
         assert _until(lambda: len(at) == 6)
     finally:
         spun.stop()
@@ -529,7 +530,7 @@ def test_a_frame_without_a_stamp_runs_at_the_stages_priority_and_is_counted(node
     assert capa.flux.unstamped(deadline_stage) - before == 2
 
 
-# A fresh frame beside one 38 ms old: the old one decides.
+# A fresh frame beside one 3.8 s old: the old one decides.
 def test_a_join_runs_by_its_oldest_stamp(node, deadline_stage, Imu):  # noqa: N803
     pubs = [
         flux.Publisher(
@@ -550,7 +551,7 @@ def test_a_join_runs_by_its_oldest_stamp(node, deadline_stage, Imu):  # noqa: N8
     spun = _Spun(ex, subs)
     try:
         _stamped(node, pubs[0], Imu, 0)
-        _stamped(node, pubs[1], Imu, 0.038)
+        _stamped(node, pubs[1], Imu, 3.8)
         assert _until(lambda: len(at) == 1)
         _stamped(node, pubs[0], Imu, 0)
         _stamped(node, pubs[1], Imu, 0)
@@ -591,7 +592,7 @@ def test_a_joins_latest_input_does_not_set_the_age(node, deadline_stage, Imu):  
     before = capa.flux.unstamped(deadline_stage)
     spun = _Spun(ex, [a, pose])
     try:
-        _stamped(node, pubs[1], Imu, 0.2)
+        _stamped(node, pubs[1], Imu, 20)
         _stamped(node, pubs[0], Imu, 0)
         assert _until(lambda: len(at) == 1)
         b = Imu.build__(pubs[0])
@@ -657,9 +658,9 @@ def test_a_callback_past_its_deadline_is_counted_and_sees_its_time_left(
     before = capa.flux.late(deadline_stage)
     spun = _Spun(ex, [sub])
     try:
-        _stamped(node, pub, Imu, 0.01)
+        _stamped(node, pub, Imu, 1)
         assert _until(lambda: len(at) == 1)
-        _stamped(node, pub, Imu, 0.06)
+        _stamped(node, pub, Imu, 6)
         assert _until(lambda: len(at) == 2)
     finally:
         spun.stop()
