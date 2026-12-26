@@ -61,7 +61,14 @@ if(CAPA_FUZZER)
   # The parser is Rust, so the core gets libFuzzer's edge and compare coverage and ASan too.
   # -Zsanitizer needs nightly and std rebuilt alike (scripts/sanitize.sh's toolchain); --target
   # keeps the flags off build scripts. The runtimes come from clang's link of the executable.
-  set(rust_nightly nightly-2026-10-05)
+  # The script's toolchain= line names the nightly for both; editing the script reconfigures.
+  set(sanitize_sh ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/sanitize.sh)
+  file(STRINGS ${sanitize_sh} rust_nightly REGEX "^toolchain=" LIMIT_COUNT 1)
+  string(REGEX REPLACE "^toolchain=" "" rust_nightly "${rust_nightly}")
+  if(NOT rust_nightly)
+    message(FATAL_ERROR "no toolchain= line in ${sanitize_sh}")
+  endif()
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${sanitize_sh})
   execute_process(COMMAND ${cargo_home}/bin/rustc +${rust_nightly} --print host-tuple
     OUTPUT_VARIABLE rust_host OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE rust_status)
   if(NOT rust_status EQUAL 0)
@@ -73,8 +80,10 @@ if(CAPA_FUZZER)
   string(JOIN " " rustflags -Zsanitizer=address -Cpasses=sancov-module
     -Cllvm-args=-sanitizer-coverage-level=4 -Cllvm-args=-sanitizer-coverage-inline-8bit-counters
     -Cllvm-args=-sanitizer-coverage-pc-table -Cllvm-args=-sanitizer-coverage-trace-compares
-    -Cdebug-assertions -Coverflow-checks -Cforce-frame-pointers=yes -Cdebuginfo=1)
-  set(cargo_env "RUSTFLAGS=${rustflags}")
+    -Cdebug-assertions -Coverflow-checks -Cforce-frame-pointers=yes)
+  # Line tables through the profile: with the release profile's debug = 0, cargo passes
+  # -Cstrip=debuginfo, which drops a -Cdebuginfo given in RUSTFLAGS.
+  set(cargo_env "RUSTFLAGS=${rustflags}" CARGO_PROFILE_RELEASE_DEBUG=limited)
 endif()
 add_custom_target(capa_ffi_cargo ALL
   COMMAND ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS --unset=MFLAGS

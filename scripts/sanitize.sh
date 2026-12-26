@@ -8,6 +8,7 @@ set -eu
 cd "$(dirname "$0")/.."
 kind=${1:?address or thread}
 shift
+# capa_core/CMakeLists.txt reads this line for the CAPA_FUZZER build: keep it a literal name.
 toolchain=nightly-2026-10-05
 host=$(rustc "+$toolchain" -vV | sed -n 's/^host: //p')
 # Under each crate's directory unless absolute.
