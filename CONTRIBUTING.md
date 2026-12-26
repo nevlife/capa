@@ -40,6 +40,8 @@ preflight 판정은 `capa_core/test/hosts`의 손으로 쓴 호스트 스냅샷�
 
 `-DCAPA_SANITIZER=thread`(또는 `address,undefined`)는 `capa_core`의 C++ 부분(얇은 래퍼와 시험)을 sanitizer로 빌드한다. Rust core(`libcapa_ffi.so`)는 이 빌드에서 계측되지 않는다. Rust core와 capad의 시험은 `scripts/sanitize.sh address|thread`가 Rust sanitizer로 돌린다.
 
+체인 파일 파서는 libFuzzer로 fuzz한다. `-DCAPA_FUZZER=ON -DCMAKE_CXX_COMPILER=clang++`로 빌드하면 `fuzz_spec`이 libFuzzer와 링크된다. C++ 래퍼는 clang의 `-fsanitize=fuzzer-no-link,address,undefined`로 빌드된다. Rust core는 `scripts/sanitize.sh`와 같은 nightly(`nightly-2026-10-05`, `rust-src` 필요)에서 std와 함께 `-Zsanitizer=address`와 SanitizerCoverage로 빌드된다. 그래서 fuzzer는 Rust 파서의 분기와 비교를 보고 입력을 고르고, `unsafe`와 C ABI의 메모리 오류는 ASan이 잡는다. ASan과 libFuzzer의 런타임은 clang이 링크한 실행 파일에 있고 계측된 `libcapa_ffi.so`는 그것을 쓰므로, C++ 컴파일러는 clang이어야 하고 이 빌드는 fuzz에만 쓴다. 실행은 `fuzz_spec -max_total_time=<초> <corpus 디렉터리>`다. 시작 corpus로는 `capa_core/test/fuzz/fuzz_spec_replay_main.cpp`의 `kSeeds`를 파일로 꺼내 쓴다. 일반 빌드의 `fuzz_spec`은 이 seed를 변형해 돌리는 replay `main()`과 링크되고, 파일을 인자로 주면 그 파일을 차례로 돌린다. fuzzer가 남긴 입력을 다시 돌릴 때도 이것을 쓴다.
+
 마감 시험의 결과는 호스트에 capa_edf 모듈이 로드되었는지에 따라 달라진다. 그래서 다섯 단계를 확인하는 시험 프로세스는 시작할 때 `CAPA_EDF_DEVICE`를 없는 경로로 둔다(`capa_core/test/edf_test_util.hpp`, `capa_py/test/conftest.py`). 프로세스는 처음 연 장치를 계속 쓰므로, 장치를 바꾸는 시험은 이전 값을 되돌린다. 모듈 경로는 별도 프로세스인 `test_capa_core_edf`, `test_capa_ros_edf`, `test_edf.py`가 확인한다. 이 시험들은 장치(`CAPA_EDF_DEVICE`, 기본 `/dev/capa_edf`)를 열 수 없으면 `capa-edf:`로 건너뛰고, 다른 프로세스와 겹치지 않도록 `/proc/capa_edf`에서 빈 묶음을 골라 사용한다.
 
 ## 계약

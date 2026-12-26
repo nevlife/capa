@@ -30,8 +30,9 @@ if(CAPA_SANITIZER)
   add_link_options(-fsanitize=${CAPA_SANITIZER})
 endif()
 
-# CAPA_FUZZER=ON instruments the library too, so the fuzzer is guided by the parser's edges and
-# not only the harness's. Clang only: cmake -DCAPA_FUZZER=ON -DCMAKE_CXX_COMPILER=clang++
+# CAPA_FUZZER=ON instruments the C++ wrapper and the Rust core (below), so the fuzzer is guided by
+# the parser's edges and not only the harness's. Clang only: cmake -DCAPA_FUZZER=ON
+# -DCMAKE_CXX_COMPILER=clang++
 set(CAPA_FUZZER OFF CACHE BOOL "Build the fuzz harness with libFuzzer (clang only)")
 
 # src/capa_edf.h is a copy of the capa_edf kernel module's ABI header. Given the module's copy, a
@@ -54,13 +55,35 @@ if(NOT CARGO)
 endif()
 set(CARGO_DIR ${CMAKE_CURRENT_BINARY_DIR}/cargo)
 set(CAPA_FFI_LIB ${CARGO_DIR}/release/libcapa_ffi.so)
+set(cargo_build ${CARGO} build --release --locked -p capa_ffi)
+set(cargo_env)
+if(CAPA_FUZZER)
+  # The parser is Rust, so the core gets libFuzzer's edge and compare coverage and ASan too.
+  # -Zsanitizer needs nightly and std rebuilt alike (scripts/sanitize.sh's toolchain); --target
+  # keeps the flags off build scripts. The runtimes come from clang's link of the executable.
+  set(rust_nightly nightly-2026-10-05)
+  execute_process(COMMAND ${cargo_home}/bin/rustc +${rust_nightly} --print host-tuple
+    OUTPUT_VARIABLE rust_host OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE rust_status)
+  if(NOT rust_status EQUAL 0)
+    message(FATAL_ERROR "CAPA_FUZZER needs the ${rust_nightly} toolchain with rust-src")
+  endif()
+  set(CAPA_FFI_LIB ${CARGO_DIR}/${rust_host}/release/libcapa_ffi.so)
+  set(cargo_build ${CARGO} +${rust_nightly} build --release --locked -p capa_ffi
+    -Zbuild-std=std,panic_abort --target ${rust_host})
+  string(JOIN " " rustflags -Zsanitizer=address -Cpasses=sancov-module
+    -Cllvm-args=-sanitizer-coverage-level=4 -Cllvm-args=-sanitizer-coverage-inline-8bit-counters
+    -Cllvm-args=-sanitizer-coverage-pc-table -Cllvm-args=-sanitizer-coverage-trace-compares
+    -Cdebug-assertions -Coverflow-checks -Cforce-frame-pointers=yes -Cdebuginfo=1)
+  set(cargo_env "RUSTFLAGS=${rustflags}")
+endif()
 add_custom_target(capa_ffi_cargo ALL
   COMMAND ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS --unset=MFLAGS
-    CARGO_TARGET_DIR=${CARGO_DIR} PATH=${cargo_home}/bin:$ENV{PATH}
-    ${CARGO} build --release --locked -p capa_ffi
+    CARGO_TARGET_DIR=${CARGO_DIR} PATH=${cargo_home}/bin:$ENV{PATH} ${cargo_env}
+    ${cargo_build}
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   BYPRODUCTS ${CAPA_FFI_LIB}
   USES_TERMINAL
+  VERBATIM
   COMMENT "cargo build capa_ffi")
 # ffi/build.rs gives the library this soname, so a consumer's DT_NEEDED is the name and not the
 # build path.
@@ -109,7 +132,9 @@ set(CAPA_TEST_DAEMON_DIR ${CMAKE_CURRENT_BINARY_DIR}/daemon_run)
 # so ctest keeps it compiled and exercised between fuzzing sessions.
 if(CAPA_FUZZER)
   add_executable(fuzz_spec test/fuzz/fuzz_spec.cpp)
-  target_link_options(fuzz_spec PRIVATE -fsanitize=fuzzer)
+  # RPATH, not RUNPATH: an installed, uninstrumented libcapa_ffi.so on LD_LIBRARY_PATH must not
+  # be loaded in place of this build's.
+  target_link_options(fuzz_spec PRIVATE -fsanitize=fuzzer -Wl,--disable-new-dtags)
 else()
   add_executable(fuzz_spec test/fuzz/fuzz_spec.cpp test/fuzz/fuzz_spec_replay_main.cpp)
 endif()

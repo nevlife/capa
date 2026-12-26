@@ -48,7 +48,7 @@ colcon build --symlink-install
 colcon test
 ```
 
-`capa_core`는 ROS 없이도 빌드된다. rustup과 `libgtest-dev`를 설치하고 `cmake -S capa_core -B build`를 실행한다. 테스트를 빌드하지 않으려면 `-DBUILD_TESTING=OFF`를 주며, 이때는 `libgtest-dev`가 필요 없다. `-DCAPA_FUZZER=ON -DCMAKE_CXX_COMPILER=clang++`을 주면 libFuzzer용 `fuzz_spec`을 빌드하고, 주지 않으면 ctest가 같은 하니스를 고정 corpus로 실행한다. libFuzzer가 계측하는 것은 C++ 래퍼와 하니스이고, Rust 파서는 계측하지 않는다.
+`capa_core`는 ROS 없이도 빌드된다. rustup과 `libgtest-dev`를 설치하고 `cmake -S capa_core -B build`를 실행한다. 테스트를 빌드하지 않으려면 `-DBUILD_TESTING=OFF`를 주며, 이때는 `libgtest-dev`가 필요 없다. `-DCAPA_FUZZER=ON -DCMAKE_CXX_COMPILER=clang++`을 주면 libFuzzer용 `fuzz_spec`을 빌드하고, 주지 않으면 ctest가 같은 하니스를 고정 corpus로 실행한다. libFuzzer 빌드는 C++ 래퍼와 하니스, Rust core를 함께 계측하며, Rust 쪽에는 nightly toolchain이 필요하다([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ### 사용하는 패키지에서 링크하기
 
