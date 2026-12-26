@@ -1,6 +1,5 @@
-//! A YAML document as the chain file parser reads it, with yaml-cpp 0.8's conversions: the file
-//! format was defined by what yaml-cpp accepted, so a value reads as it did there. Parsing is
-//! `yaml-rust2`'s; its syntax error texts differ from yaml-cpp's.
+//! A YAML document parsed by `yaml-rust2`, whose syntax error texts differ from yaml-cpp's, and
+//! converted as yaml-cpp 0.8 did: what yaml-cpp accepted defined the chain file format.
 
 use std::collections::HashMap;
 use yaml_rust2::parser::{Event, Parser, Tag};
@@ -211,13 +210,11 @@ impl Node {
         }
     }
 
-    /// `as<int>()`.
     pub fn as_i32(&self) -> Result<i32, Refused> {
         let v = integer(self.scalar_text()?, false).ok_or(Refused::bad_conversion(self.mark()))?;
         i32::try_from(v).map_err(|_| Refused::bad_conversion(self.mark()))
     }
 
-    /// `as<std::uint32_t>()`.
     pub fn as_u32(&self) -> Result<u32, Refused> {
         let v = integer(self.scalar_text()?, true).ok_or(Refused::bad_conversion(self.mark()))?;
         u32::try_from(v).map_err(|_| Refused::bad_conversion(self.mark()))

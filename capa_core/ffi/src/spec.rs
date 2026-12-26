@@ -1,5 +1,4 @@
-//! The chain file (`capa_core::spec`). A `capa_spec` is immutable once loaded; NULL is the empty
-//! spec of a process with no file.
+//! A `capa_spec` is immutable once loaded.
 
 use crate::status::{capa_status, capa_str, items, status_of, text, view};
 use crate::types::capa_stage;
@@ -7,7 +6,6 @@ use capa_core::{GroupContent, Spec, Stage};
 
 pub struct capa_spec(pub(crate) Spec);
 
-/// None in a `size_t` answer.
 pub const CAPA_NONE: usize = usize::MAX;
 
 static EMPTY: Spec = Spec {
@@ -15,7 +13,6 @@ static EMPTY: Spec = Spec {
     chains: Vec::new(),
 };
 
-/// The spec `s` points to; NULL is the empty one.
 pub(crate) unsafe fn spec<'a>(s: *const capa_spec) -> &'a Spec {
     if s.is_null() {
         return &EMPTY;
@@ -24,8 +21,7 @@ pub(crate) unsafe fn spec<'a>(s: *const capa_spec) -> &'a Spec {
     &unsafe { &*s }.0
 }
 
-/// The file at `path`, or with `from_env` the one `CAPA_SPEC` names (an empty spec, `*out` NULL,
-/// when it names none). Free with `capa_spec_free`.
+/// With `from_env`, the file `CAPA_SPEC` names; an empty spec is a NULL `*out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_spec_load(
     path: capa_str,
@@ -100,7 +96,6 @@ pub(crate) fn stage_view(st: &Stage) -> capa_stage {
     }
 }
 
-/// Stage `i`, viewing `s`; false past the end.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_spec_stage(
     s: *const capa_spec,
@@ -122,7 +117,6 @@ pub unsafe extern "C" fn capa_spec_chains(s: *const capa_spec) -> usize {
     unsafe { spec(s) }.chains.len()
 }
 
-/// Chain `c`'s stages as indices in flow order, viewing `s`; false past the end.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_spec_chain(
     s: *const capa_spec,
@@ -141,7 +135,6 @@ pub unsafe extern "C" fn capa_spec_chain(
     true
 }
 
-/// The stage `target` (and `group`) names, or `CAPA_NONE`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_spec_find(
     s: *const capa_spec,
@@ -155,7 +148,6 @@ pub unsafe extern "C" fn capa_spec_find(
     spec.find(&target, &group).unwrap_or(CAPA_NONE)
 }
 
-/// `capa_spec_find`, with a stage the file does not name `CAPA_FAILED`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_spec_stage_index(
     s: *const capa_spec,

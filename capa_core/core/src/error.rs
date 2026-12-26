@@ -1,7 +1,6 @@
 /// One to one with C++ `capa::ErrorKind`, and with the C ABI's `capa_status`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// The caller's input is wrong.
     InvalidArgument,
     /// A chain file, a preflight or a read-back refused it.
     Failed,

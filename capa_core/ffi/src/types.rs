@@ -1,11 +1,8 @@
-//! The C views of the C++ structs, and the report handle.
-
 use crate::status::{capa_str, items, text, view};
 use capa_core::{
     Children, Error, Holds, Kind, Match, Options, Policy, Report, Stage, Strictness, ThreadState,
 };
 
-/// C++ `capa::Options`. The enums are their C++ numbers.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct capa_options {
@@ -16,7 +13,6 @@ pub struct capa_options {
     pub children: u32,
 }
 
-/// C++ `capa::Stage`, viewing the caller's strings and arrays.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct capa_stage {
@@ -53,7 +49,6 @@ pub struct capa_thread_state {
     pub reset_on_fork: bool,
 }
 
-/// A finding of a `capa_report`, viewing it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct capa_finding {
@@ -141,7 +136,6 @@ pub unsafe extern "C" fn capa_report_len(r: *const capa_report) -> usize {
     unsafe { &*r }.0.findings.len()
 }
 
-/// Finding `i`, viewing `r`; false past the end.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_report_finding(
     r: *const capa_report,

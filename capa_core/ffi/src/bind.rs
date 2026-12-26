@@ -1,6 +1,3 @@
-//! The stages this process holds, the deadline scopes and the records others read
-//! (`capa_core::bind`, `capa_core::verify`).
-
 use crate::record::{capa_record_entry, capa_task};
 use crate::spec::{capa_spec, spec};
 use crate::status::{capa_status, capa_str, items, owned, status_of, text, view};
@@ -28,7 +25,6 @@ unsafe fn put(out: *mut *mut capa_report, r: Result<Report, Error>) -> capa_stat
     }
 }
 
-/// Applies `*st` to the calling thread, which then holds it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_apply_checked_stage(
     st: *const capa_stage,
@@ -95,7 +91,6 @@ fn scope_view(s: &Scope) -> capa_scope {
     }
 }
 
-/// Opens a deadline scope on this thread for a frame `age_ns` old.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_scope_begin(age_ns: i64, out: *mut capa_scope) {
     let s = bind::scope_begin(age_ns);
@@ -116,7 +111,6 @@ pub unsafe extern "C" fn capa_scope_end(s: *const capa_scope) {
     });
 }
 
-/// `left()` of the innermost scope open on this thread; false outside one.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_deadline_left(out: *mut i64) -> bool {
     let Some(left) = bind::deadline_left() else {
@@ -150,7 +144,6 @@ pub extern "C" fn capa_deadline_order_fallbacks() -> u64 {
     bind::deadline_order_fallbacks()
 }
 
-/// The older of two stamps into `*out`; false for none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_oldest_stamp(
     has_oldest: i32,
@@ -170,8 +163,6 @@ pub unsafe extern "C" fn capa_oldest_stamp(
     true
 }
 
-/// Whether a stamp scope opens a deadline scope, `*age_ns` old; `*first_unstamped` for the
-/// stage's first callback without a stamp.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_stamp_age(
     has_stamp: i32,
@@ -188,7 +179,6 @@ pub unsafe extern "C" fn capa_stamp_age(
     age.is_some()
 }
 
-/// After the scope opened: counts it late, and true for the stage's first far stamp.
 #[unsafe(no_mangle)]
 pub extern "C" fn capa_stamp_opened(age_ns: i64, has_left: i32, left_ns: i64) -> bool {
     bind::stamp_opened(age_ns, (has_left != 0).then_some(left_ns))
@@ -196,7 +186,6 @@ pub extern "C" fn capa_stamp_opened(age_ns: i64, has_left: i32, left_ns: i64) ->
 
 pub struct capa_held(Vec<HeldStage>, Vec<Vec<capa_task>>);
 
-/// Every stage a live record says a thread holds. Free with `capa_held_free`.
 #[unsafe(no_mangle)]
 pub extern "C" fn capa_held_stages() -> *mut capa_held {
     let all = bind::held_stages();
@@ -226,7 +215,6 @@ pub unsafe extern "C" fn capa_held_len(h: *const capa_held) -> usize {
     unsafe { &*h }.0.len()
 }
 
-/// Stage `i` of `held`, viewing it; `tid_start` is 0. False past the end.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_held_get(
     held: *const capa_held,
@@ -264,8 +252,6 @@ pub struct capa_binding {
     pub tid: i32,
 }
 
-/// The daemon's record of `n` bindings. "" or why it was not written: free with
-/// `capa_string_free`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_record_bindings(held: *const capa_binding, n: usize) -> *mut c_char {
     // SAFETY: the caller passes `n` bindings at `held`, each viewing valid bytes.
@@ -285,8 +271,6 @@ pub unsafe extern "C" fn capa_record_bindings(held: *const capa_binding, n: usiz
     owned(&bind::record_bindings(&held))
 }
 
-/// `CAPA_DAEMON_DIR` (default /run/capa), created if missing, into `*out` (free with
-/// `capa_string_free`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_daemon_dir(out: *mut *mut c_char) -> capa_status {
     match bind::daemon_dir() {
@@ -313,7 +297,7 @@ pub unsafe extern "C" fn capa_verify(
     unsafe { put(out, r) }
 }
 
-/// Process `pid`'s RT threads against the file; 0: this process, by its own claims.
+/// Process `pid`'s RT threads against the file; `self_` nonzero: this process, by its own claims.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_verify_process(
     s: *const capa_spec,
@@ -332,7 +316,6 @@ pub unsafe extern "C" fn capa_verify_process(
     unsafe { put(out, r) }
 }
 
-/// How messages spell the stage: free with `capa_string_free`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_stage_name(st: *const capa_stage) -> *mut c_char {
     // SAFETY: `st` is valid.
@@ -342,14 +325,12 @@ pub unsafe extern "C" fn capa_stage_name(st: *const capa_stage) -> *mut c_char {
     }
 }
 
-/// The lowest priority the stage reserves; its own without a deadline.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_stage_lowest_priority(st: *const capa_stage) -> i32 {
     // SAFETY: `st` is valid.
     unsafe { stage_of(st) }.map_or(0, |s| s.lowest_priority())
 }
 
-/// `CAPA_INVALID_ARGUMENT` for an external stage, naming `caller`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_stage_reject_external(
     st: *const capa_stage,

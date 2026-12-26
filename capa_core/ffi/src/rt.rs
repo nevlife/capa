@@ -1,5 +1,3 @@
-//! Applying and reading back (`capa_core::rt`).
-
 use crate::status::{capa_status, capa_str, owned, status, status_of, text};
 use crate::types::{
     capa_finding, capa_options, capa_report, capa_thread_state, options, report, thread_state,
@@ -7,7 +5,6 @@ use crate::types::{
 use capa_core::{Error, Finding, MAX_CPUS, Options, Report, Strictness, ThreadState, Verdict, rt};
 use std::ffi::c_char;
 
-/// A thread as the kernel reports it, in caller memory: at most `CAPA_MAX_CPUS` cpus.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct capa_observed {
@@ -64,7 +61,6 @@ pub unsafe extern "C" fn capa_options_validate(opts: *const capa_options) -> cap
     status(unsafe { opts_of(opts) }.and_then(|o| o.validate()))
 }
 
-/// The syscalls alone on thread `tid` (0: the caller), all-or-nothing.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_apply_to(tid: i32, opts: *const capa_options) -> capa_status {
     // SAFETY: `opts` is valid.
@@ -94,7 +90,6 @@ pub unsafe extern "C" fn capa_observe(tid: i32, out: *mut capa_observed) -> capa
     }
 }
 
-/// preflight on thread `tid` (0: the caller), every path read under `root`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_preflight_at(
     root: capa_str,
@@ -113,7 +108,6 @@ pub unsafe extern "C" fn capa_preflight_at(
     unsafe { put_report(out, r) }
 }
 
-/// Why `*got` is not what `*opts` asks for, or "": free with `capa_string_free`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_mismatch(
     opts: *const capa_options,
@@ -145,7 +139,6 @@ pub unsafe extern "C" fn capa_apply_checked_to(
     unsafe { put_report(out, r) }
 }
 
-/// `Report::to_string()` of `n` findings: free with `capa_string_free`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_report_text(findings: *const capa_finding, n: usize) -> *mut c_char {
     // SAFETY: the caller passes `n` findings at `findings`, each viewing valid bytes.

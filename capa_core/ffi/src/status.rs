@@ -2,7 +2,6 @@ use capa_core::{Error, ErrorKind};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
 
-/// C++ `capa::ErrorKind`, plus success.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum capa_status {
@@ -12,7 +11,6 @@ pub enum capa_status {
     CAPA_SYSTEM = 3,
 }
 
-/// A view of bytes another side owns. `ptr` may be NULL when `len` is 0.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct capa_str {
@@ -48,7 +46,6 @@ pub(crate) fn status(r: Result<(), Error>) -> capa_status {
     }
 }
 
-/// The message of the last call on this thread that did not return `CAPA_OK`.
 #[unsafe(no_mangle)]
 pub extern "C" fn capa_last_error() -> *const c_char {
     LAST_ERROR
@@ -56,13 +53,11 @@ pub extern "C" fn capa_last_error() -> *const c_char {
         .unwrap_or(c"capa: no error text during thread exit".as_ptr())
 }
 
-/// The errno of that call's `CAPA_SYSTEM`, else 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn capa_last_errno() -> i32 {
     LAST_ERRNO.try_with(Cell::get).unwrap_or(0)
 }
 
-/// A string a `capa_` function returned as `char *`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_string_free(s: *mut c_char) {
     if !s.is_null() {
@@ -92,7 +87,6 @@ pub(crate) fn view(s: &str) -> capa_str {
     }
 }
 
-/// `len` items at `ptr`, which may be NULL when `len` is 0.
 pub(crate) unsafe fn items<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
     if ptr.is_null() || len == 0 {
         return &[];

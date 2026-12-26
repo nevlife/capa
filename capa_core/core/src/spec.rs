@@ -1,5 +1,4 @@
-//! The chain file: its parser and its rules. The one parser for C++, Python and the daemon, so the
-//! file rules cannot drift between them.
+//! The chain file's parser and rules, the one copy C++, Python and the daemon use.
 
 use crate::types::{
     Children, DEADLINE_BAND, DEADLINE_LEVELS, Kind, Policy, Spec, Stage, Strictness,
@@ -434,10 +433,8 @@ fn check_other_feeds_rt(stages: &[Stage], chain: &Chain, i: usize) -> Result<()>
     Ok(())
 }
 
-// Upstream must not preempt downstream where the two can meet on a cpu: a new instance's early
-// stage would overtake the previous instance's late one. Equal is fine, since FIFO does not
-// preempt at equal priority. Stages on disjoint cpus never preempt each other, so no rule binds
-// them.
+// Upstream must not preempt downstream on a shared cpu, or a new instance's early stage would
+// overtake the previous one's late stage. Equal is fine: FIFO does not preempt at equal priority.
 fn check_flow(stages: &[Stage], chain: &Chain) -> Result<()> {
     for (i, &ui) in chain.members.iter().enumerate() {
         let up = &stages[ui];
@@ -700,11 +697,9 @@ fn pinned_together(a: &Stage, b: &Stage) -> bool {
     a.opts.cpus.iter().any(|c| b.opts.cpus.contains(c))
 }
 
-// SCHED_FIFO has no timeslice, so of two RT workers pinned to one core the first there holds it
-// until it blocks; splitting them into groups was meant to stop exactly that. It also breaks
-// nohz_full, whose condition is at most one runnable task. Refused only when a hard chain is
-// involved: under soft RT two RT threads on one core is ordinary Linux. Release threads are short
-// and block at once, so they do not count.
+// Under SCHED_FIFO the first of two RT workers on one core holds it until it blocks, and nohz_full
+// wants one runnable task. Refused only for a hard chain: under soft RT it is ordinary Linux.
+// Release threads block at once and do not count.
 fn check_cpu_exclusivity(stages: &[Stage]) -> Result<()> {
     for (i, a) in stages.iter().enumerate() {
         for b in &stages[i + 1..] {
@@ -835,7 +830,6 @@ fn read_chains(
 }
 
 impl Spec {
-    /// The chain file at `path`, read and checked against its rules.
     pub fn load(path: &str) -> Result<Spec> {
         let text = std::fs::read(path)
             .map_err(|_| fail(format!("cannot read '{path}': bad file: {path}")))?;
@@ -922,7 +916,6 @@ impl Spec {
         }
     }
 
-    /// The index of the stage `target` (and `group`) names, if the file has one.
     pub fn find(&self, target: &str, group: &str) -> Option<usize> {
         let node = target.starts_with('/');
         self.stages.iter().position(|st| {
@@ -934,7 +927,6 @@ impl Spec {
         })
     }
 
-    /// `find`, with a stage the file does not name an error.
     pub fn stage(&self, target: &str, group: &str) -> Result<usize> {
         self.find(target, group).ok_or_else(|| {
             fail(format!(
@@ -949,15 +941,13 @@ impl Spec {
         })
     }
 
-    /// The external stages, as indices.
     pub fn external(&self) -> Vec<usize> {
         (0..self.stages.len())
             .filter(|&i| self.stages[i].external)
             .collect()
     }
 
-    /// For each of `groups`, the stage the file declares for that callback group of `node`, as
-    /// C++ `Spec::declared` says.
+    /// The stage declared for each callback group of `node` in `groups` (C++ `Spec::declared`).
     pub fn declared(&self, node: &str, groups: &[GroupContent]) -> Result<Vec<Option<usize>>> {
         let mut out: Vec<Option<usize>> = vec![None; groups.len()];
         for (i, st) in self.stages.iter().enumerate() {

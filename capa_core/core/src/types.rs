@@ -6,16 +6,12 @@ pub enum Policy {
     /// Leave the thread's scheduling class alone.
     #[default]
     Inherit = 0,
-    /// `SCHED_OTHER`: explicit return to the default class.
     Other,
-    /// `SCHED_FIFO`: static priority, runs until it blocks or is preempted.
     Fifo,
-    /// `SCHED_RR`: `SCHED_FIFO` plus a timeslice among equal priorities.
     RoundRobin,
 }
 
 impl Policy {
-    /// How messages name it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Inherit => "inherit",
@@ -172,7 +168,6 @@ impl Report {
         });
     }
 
-    /// No Fail findings.
     pub fn ok(&self) -> bool {
         self.findings.iter().all(|f| f.verdict != Verdict::Fail)
     }
@@ -297,7 +292,6 @@ pub const DEADLINE_LEVELS: i32 = 5;
 pub const DEADLINE_BAND: i32 = 7;
 
 impl Stage {
-    /// How messages spell a stage: `node`, `node/group`, or `name`.
     pub fn spelled(&self) -> String {
         if !self.name.is_empty() {
             return self.name.clone();
@@ -313,7 +307,6 @@ impl Stage {
         self.deadline_ms > 0
     }
 
-    /// The priority the file gives it: `expect_priority` for an external stage.
     pub fn priority(&self) -> i32 {
         if self.external {
             self.expect_priority

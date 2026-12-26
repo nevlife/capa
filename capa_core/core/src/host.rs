@@ -28,7 +28,6 @@ impl Fs {
             .map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
-    /// The names in `dir`, sorted; empty when it cannot be read.
     pub fn list(&self, dir: &str) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(self.path(dir)) else {
             return Vec::new();
@@ -47,7 +46,6 @@ impl Fs {
 
 pub type Cpus = Vec<u32>;
 
-/// Trailing newlines, spaces and tabs off, and leading spaces and tabs.
 pub fn trimmed(s: &str) -> String {
     s.trim_end_matches(['\n', ' ', '\t'])
         .trim_start_matches([' ', '\t'])

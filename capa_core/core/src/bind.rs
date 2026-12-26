@@ -82,14 +82,12 @@ fn monotonic_ns() -> i64 {
         .saturating_add(ts.tv_nsec)
 }
 
-/// Who holds one stage of this process.
 #[derive(Clone)]
 struct Hold {
     tid: i32,
     node: String,
     group: String,
     name: String,
-    /// The process's threads before the bind: not its children.
     earlier: Vec<Task>,
     /// Waiting for, or set by, the daemon.
     ask: bool,
@@ -371,8 +369,7 @@ fn blocks(f: &Finding, strict: Strictness) -> bool {
     f.verdict == Verdict::Fail || (strict == Strictness::Hard && f.verdict == Verdict::Warn)
 }
 
-/// The preflight, when the one thing in the way is this process's own permission, which capad
-/// has.
+/// The preflight, when only this process's own permission, which capad has, is in the way.
 fn refused_for_permission_only(stage: &Stage) -> Result<Option<Report>> {
     let o = &stage.opts;
     // capad could set a stage with a deadline, but the thread could not raise itself back after a
@@ -678,8 +675,7 @@ pub fn apply_checked_stage(stage: &Stage) -> Result<Report> {
     Ok(rep)
 }
 
-/// The stage `CAPA_SPEC`'s file names `target` (and `group`), applied to this thread. Without a
-/// file, nothing.
+/// Applies the stage `CAPA_SPEC`'s file names `target` (and `group`); without a file, nothing.
 pub fn bind(target: &str, group: &str) -> Result<Report> {
     let spec = Spec::load_env()?;
     if spec.stages.is_empty() {
@@ -713,7 +709,6 @@ pub struct Scope {
     pub left: Option<i64>,
 }
 
-/// Opens a deadline scope for a frame `age_ns` old on this thread.
 pub fn scope_begin(age_ns: i64) -> Scope {
     here(|h| {
         let d = &mut h.dl;
@@ -762,7 +757,6 @@ pub fn scope_begin(age_ns: i64) -> Scope {
     .unwrap_or_default()
 }
 
-/// Ends the scope `s` began, back at the outer scope's level.
 pub fn scope_end(s: &Scope) {
     let _ = here(|h| {
         let d = &mut h.dl;
@@ -791,7 +785,6 @@ pub fn scope_end(s: &Scope) {
     });
 }
 
-/// `left()` of the innermost scope open on this thread.
 pub fn deadline_left() -> Option<i64> {
     here(|h| h.dl.left).flatten()
 }
@@ -863,12 +856,10 @@ pub fn late(stage: &Stage) -> u64 {
     counts_of(&stage.spelled()).late.load(Ordering::Relaxed)
 }
 
-/// Whether a raise of `stage`'s thread was refused and not yet made good.
 pub(crate) fn stuck(stage: &str) -> bool {
     counts_of(stage).stuck.load(Ordering::Relaxed)
 }
 
-/// Which thread of this process holds each stage.
 pub(crate) fn held_by() -> BTreeMap<String, i32> {
     claims()
         .by_stage
@@ -938,7 +929,6 @@ pub fn record_bindings(held: &[Binding]) -> String {
         .unwrap_or_default()
 }
 
-/// `CAPA_DAEMON_DIR` (default /run/capa), created if missing.
 pub fn daemon_dir() -> Result<String> {
     record::daemon_dir().map_err(|why| Error::failed(format!("capa: {why}")))
 }

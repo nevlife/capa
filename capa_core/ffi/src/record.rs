@@ -1,5 +1,3 @@
-//! The record line and the thread start time (`capa_core::record`).
-
 use crate::status::capa_str;
 use capa_core::record;
 
@@ -10,7 +8,6 @@ pub struct capa_task {
     pub start: u64,
 }
 
-/// A record line. In a `capa_held`, the views live as long as it does.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct capa_record_entry {
@@ -25,7 +22,6 @@ pub struct capa_record_entry {
     pub earlier_len: usize,
 }
 
-/// /proc/<pid>/task/<tid>/stat field 22, 0 when unreadable.
 #[unsafe(no_mangle)]
 pub extern "C" fn capa_task_starttime(pid: i32, tid: i32) -> u64 {
     record::task_starttime(pid, tid)

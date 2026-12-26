@@ -1,5 +1,3 @@
-//! Preflight, the counters and the host's layers (`capa_core::preflight`, `capa_core::counters`).
-
 use crate::spec::{capa_spec, spec};
 use crate::status::{capa_status, capa_str, text};
 use crate::types::{capa_report, capa_thread_state, report, thread_state};
@@ -12,7 +10,6 @@ unsafe fn put(out: *mut *mut capa_report, r: Report) -> capa_status {
     capa_status::CAPA_OK
 }
 
-/// preflight(spec) under `root`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_host_preflight_spec(
     root: capa_str,
@@ -27,7 +24,6 @@ pub unsafe extern "C" fn capa_host_preflight_spec(
     unsafe { put(out, preflight::preflight_spec(&fs, spec)) }
 }
 
-/// What `verify()` reads from /proc about thread `tid` in state `*st`, under `root`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capa_host_verify_now(
     root: capa_str,

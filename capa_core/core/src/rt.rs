@@ -150,7 +150,6 @@ pub fn apply_to(tid: i32, opts: &Options) -> Result<()> {
     Ok(())
 }
 
-/// The calling thread as the kernel reports it.
 pub fn current() -> ThreadState {
     let raw = get_scheduler(0);
     let mut set = empty_set();
@@ -166,7 +165,6 @@ pub fn current() -> ThreadState {
     }
 }
 
-/// The kernel tid of the calling thread.
 pub fn this_tid() -> i32 {
     // SAFETY: gettid has no preconditions and cannot fail.
     unsafe { libc::gettid() }
