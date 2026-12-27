@@ -16,6 +16,10 @@ const MAGIC: &str = "capa-record 4";
 const MAGIC3: &str = "capa-record 3";
 const MAX_RECORD: usize = 1 << 20;
 const READ_TRIES: usize = 3;
+// A bind record has a line per stage a thread of its writer holds, the daemon's a line per matched
+// stage. Every reader reads /proc once per line on every pass, so a record with more lines is
+// refused whole, and no writer makes one.
+const MAX_ENTRIES: usize = 1024;
 
 /// A thread: its tid and /proc/.../stat field 22.
 pub type Task = (i32, u64);
@@ -274,7 +278,11 @@ fn open_dir(path: &str, nofollow: bool) -> io::Result<File> {
 }
 
 fn read_dir(w: Writer, out: &mut Vec<Process>) {
-    let Ok(dir) = open_dir(&dir_of(w), w == Writer::Daemon) else {
+    read_dir_at(&dir_of(w), w, out);
+}
+
+fn read_dir_at(path: &str, w: Writer, out: &mut Vec<Process>) {
+    let Ok(dir) = open_dir(path, w == Writer::Daemon) else {
         return;
     };
     let Ok(dst) = dir.metadata() else {
@@ -308,6 +316,9 @@ fn read_dir(w: Writer, out: &mut Vec<Process>) {
         let Some(body) = body else {
             continue;
         };
+        if body.body.lines().nth(MAX_ENTRIES).is_some() {
+            continue;
+        }
         let entries = parse_entries(&body.body, body.has_ask)
             .into_iter()
             .filter(|en| w == Writer::Daemon || en.pid == pid)
@@ -433,6 +444,12 @@ pub fn daemon_dir() -> Result<String, String> {
 
 /// The first call creates the record and sweeps this user's dead ones. An error says why it failed.
 pub fn publish(writer: Writer, entries: &[Entry]) -> Result<(), String> {
+    if entries.len() > MAX_ENTRIES {
+        return Err(format!(
+            "{} entries are more than the {MAX_ENTRIES} a record holds",
+            entries.len()
+        ));
+    }
     let mut fd = slot(writer).load(Ordering::Relaxed);
     if fd < 0 {
         fd = create(writer)?;
@@ -582,5 +599,53 @@ mod tests {
         assert_ne!(task_starttime(tid, tid), 0);
         assert!(tasks_of(tid).iter().any(|&(t, _)| t == tid));
         assert_eq!(task_starttime(tid, -1), 0);
+    }
+
+    /// A record under this process's name in a directory of its own, locked as its writer keeps
+    /// it: `dead` lines naming a thread that never was, then `live` lines naming this one.
+    fn own_record(dir: &str, dead: usize, live: usize) -> File {
+        let (pid, tid) = (sys::getpid(), crate::rt::this_tid());
+        let gone = format!("/n\t\tn\t{pid}\t{tid}\t0\t0\t-\n").repeat(dead);
+        let here = format!(
+            "/n\t\tn\t{pid}\t{tid}\t{}\t0\t-\n",
+            task_starttime(pid, tid)
+        );
+        let path = format!("{dir}/capa.{pid}.{}", starttime_of("/proc/self/stat"));
+        fs::create_dir_all(dir).unwrap();
+        fs::write(&path, frame(&(gone + &here.repeat(live)))).unwrap();
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        f.set_permissions(fs::Permissions::from_mode(0o644))
+            .unwrap();
+        sys::write_lock(f.as_fd()).unwrap();
+        f
+    }
+
+    /// The lines are counted before any is looked up in /proc: lines of threads that are gone cost
+    /// a reader the same.
+    #[test]
+    fn a_record_of_more_lines_than_a_record_holds_is_refused_whole() {
+        let dir = std::env::temp_dir().join(format!("capa_record_{}", sys::getpid()));
+        let dir = dir.to_str().unwrap();
+        let mut read = Vec::new();
+        for (dead, live) in [(0, MAX_ENTRIES), (0, MAX_ENTRIES + 1), (MAX_ENTRIES, 1)] {
+            let held = own_record(dir, dead, live);
+            let mut out = Vec::new();
+            read_dir_at(dir, Writer::Bind, &mut out);
+            drop(held);
+            fs::remove_dir_all(dir).unwrap();
+            read.push(out.iter().map(|p| p.entries.len()).collect::<Vec<_>>());
+        }
+        assert_eq!(read, [vec![MAX_ENTRIES], vec![], vec![]]);
+    }
+
+    #[test]
+    fn a_writer_makes_no_record_of_more_lines_than_one_holds() {
+        let e = parse_entries("/n\t\tn\t1\t1\t1\t0\t-\n", true).remove(0);
+        let why = publish(Writer::Bind, &vec![e; MAX_ENTRIES + 1]).unwrap_err();
+        assert!(why.contains("more than"), "{why}");
     }
 }

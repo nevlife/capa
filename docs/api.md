@@ -480,6 +480,8 @@ capa::Report spent = capa::verify(stage, tid, std::chrono::seconds(1));  // 카�
 
 기록에는 길이와 체크섬이 있다. 읽는 쪽은 다시 쓰는 도중에 읽은 기록을 버리고 다시 읽는다.
 
+기록 하나는 1 MiB, 1024줄까지다. 읽는 쪽은 그보다 큰 기록을 전부 무시하고, 쓰는 쪽은 1024줄을 넘는 기록을 만들지 않고 오류를 반환한다.
+
 - `bindings()`는 이 호스트에서 점유된 stage를 전부 반환한다. `Binding`의 필드는 `node`, `group`, `name`, `pid`, `tid`다. 종료된 프로세스의 기록과 종료된 스레드의 줄은 제외된다. 읽기는 아무것도 지우지 않고, 종료된 프로세스의 기록은 다음에 자기 기록을 만드는 프로세스가 지운다.
 - `verify_process(spec, pid)`는 `verify_process(spec)`와 같은 검사를 다른 프로세스에 한다. stage를 점유한 스레드는 그 프로세스의 기록에서 읽는다. 프로세스가 사라졌으면 `observed-process` Fail이다. 어떤 기록(그 프로세스 자신의 기록, 데몬 기록)도 가리키지 않는 프로세스는 점유 스레드를 확인 불가능하므로 `record`가 Unknown이다.
 - 기록 쓰기에 실패해도 스레드에 적용한 설정은 유지하고, report에 `record` Unknown을 남긴다. 이 경우 다른 프로세스는 그 스레드를 보지 못한다.
