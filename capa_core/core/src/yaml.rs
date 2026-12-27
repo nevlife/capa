@@ -46,6 +46,16 @@ impl Refused {
 // itself; this bounds block nesting, so that building and dropping the tree stays within the
 // stack.
 const MAX_DEPTH: usize = 499;
+// An alias is a copy of what it names, so a few hundred bytes of nested aliases stand for
+// gigabytes. No chain file comes near this many nodes.
+const MAX_NODES: usize = 1 << 20;
+
+/// What a node adds to the document: the collections nested in it, itself included, and its nodes.
+#[derive(Clone, Copy)]
+struct Size {
+    depth: usize,
+    nodes: usize,
+}
 
 fn null_string(s: &str) -> bool {
     matches!(s, "" | "~" | "null" | "Null" | "NULL")
@@ -69,43 +79,60 @@ enum Open {
 /// is a null document. The error is the parser's text.
 pub fn load(text: &str) -> Result<Node, String> {
     let mut parser = Parser::new_from_str(text);
-    let mut anchors: HashMap<usize, Node> = HashMap::new();
-    let mut open: Vec<Open> = Vec::new();
+    let mut anchors: HashMap<usize, (Node, Size)> = HashMap::new();
+    let mut open: Vec<(Open, Size)> = Vec::new();
+    let mut built = 0_usize;
     loop {
         let (event, marker) = parser.next_token().map_err(|e| e.to_string())?;
         let mark = Mark::of(marker);
-        let (node, anchor) = match event {
+        let too_deep = || {
+            format!(
+                "more than {MAX_DEPTH} nested collections at line {}",
+                mark.line
+            )
+        };
+        let leaf = Size { depth: 0, nodes: 1 };
+        let (node, anchor, size, made) = match event {
             Event::StreamStart | Event::DocumentStart | Event::Nothing => continue,
             Event::StreamEnd | Event::DocumentEnd => return Ok(Node::Null(Mark::default())),
             Event::Alias(id) => match anchors.get(&id) {
-                Some(n) => (n.clone(), 0),
+                Some((_, size)) if open.len() + size.depth > MAX_DEPTH => return Err(too_deep()),
+                Some((n, size)) => (n.clone(), 0, *size, size.nodes),
                 None => return Err(format!("unknown anchor at line {}", mark.line)),
             },
             Event::Scalar(value, style, anchor, tag) => {
-                (scalar(value, style, tag.as_ref(), mark), anchor)
+                (scalar(value, style, tag.as_ref(), mark), anchor, leaf, 1)
             }
             Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
                 if open.len() >= MAX_DEPTH {
-                    return Err(format!(
-                        "more than {MAX_DEPTH} nested collections at line {}",
-                        mark.line
-                    ));
+                    return Err(too_deep());
                 }
-                open.push(if matches!(event, Event::SequenceStart(..)) {
+                let o = if matches!(event, Event::SequenceStart(..)) {
                     Open::Seq(Vec::new(), mark, anchor)
                 } else {
                     Open::Map(Vec::new(), None, mark, anchor)
-                });
+                };
+                open.push((o, Size { depth: 1, nodes: 1 }));
                 continue;
             }
             Event::SequenceEnd | Event::MappingEnd => match open.pop() {
-                Some(Open::Seq(items, m, anchor)) => (Node::Seq(items, m), anchor),
-                Some(Open::Map(items, _, m, anchor)) => (Node::Map(items, m), anchor),
+                Some((Open::Seq(items, m, anchor), size)) => (Node::Seq(items, m), anchor, size, 1),
+                Some((Open::Map(items, _, m, anchor), size)) => {
+                    (Node::Map(items, m), anchor, size, 1)
+                }
                 None => return Err("a collection ended that never started".to_owned()),
             },
         };
+        // `made` is the nodes this event added, and an anchor keeps a copy of its node.
+        built += made + usize::from(anchor != 0) * size.nodes;
+        if built > MAX_NODES {
+            return Err(format!(
+                "more than {MAX_NODES} nodes at line {}: an alias copies what it names",
+                mark.line
+            ));
+        }
         if anchor != 0 {
-            anchors.insert(anchor, node.clone());
+            anchors.insert(anchor, (node.clone(), size));
         }
         match open.last_mut() {
             None => {
@@ -113,11 +140,17 @@ pub fn load(text: &str) -> Result<Node, String> {
                 parser.next_token().map_err(|e| e.to_string())?;
                 return Ok(node);
             }
-            Some(Open::Seq(items, ..)) => items.push(node),
-            Some(Open::Map(items, key, ..)) => match key.take() {
-                None => *key = Some(node),
-                Some(k) => items.push((k, node)),
-            },
+            Some((o, parent)) => {
+                parent.depth = parent.depth.max(size.depth + 1);
+                parent.nodes += size.nodes;
+                match o {
+                    Open::Seq(items, ..) => items.push(node),
+                    Open::Map(items, key, ..) => match key.take() {
+                        None => *key = Some(node),
+                        Some(k) => items.push((k, node)),
+                    },
+                }
+            }
         }
     }
 }
@@ -357,6 +390,38 @@ mod tests {
         assert!(load(&ok).is_ok());
         let deep = format!("{}{}", "[".repeat(200_000), "]".repeat(200_000));
         assert!(load(&deep).is_err());
+    }
+
+    #[test]
+    fn an_alias_adds_the_depth_of_what_it_names() {
+        let shared = value("a: &x [1, [2]]\nb: [*x]");
+        assert_eq!(
+            shared.get("b").unwrap().items().unwrap()[0],
+            *shared.get("a").unwrap()
+        );
+        // 200 levels a line, each line around an alias of the one before: 600 in all.
+        let (open, close) = ("[".repeat(200), "]".repeat(200));
+        let deep =
+            format!("a0: &a0 {open}x{close}\na1: &a1 {open}*a0{close}\na2: {open}*a1{close}\n");
+        assert!(load(&deep).unwrap_err().contains("nested"));
+    }
+
+    #[test]
+    fn aliases_cannot_multiply_a_document_past_the_node_bound() {
+        let lines: Vec<String> = (1..21)
+            .map(|i| format!("a{i}: &a{i} [*a{}, *a{}]\n", i - 1, i - 1))
+            .collect();
+        let wide = format!("a0: &a0 [x, x]\n{}", lines.concat());
+        assert!(load(&wide).unwrap_err().contains("nodes"));
+    }
+
+    #[test]
+    fn aliases_in_a_collection_with_no_anchor_count_too() {
+        let named = format!("a: &a [{}x]\n", "x, ".repeat(1023));
+        let few = format!("{named}b: [{}*a]\n", "*a, ".repeat(7));
+        assert_eq!(value(&few).get("b").unwrap().size(), 8);
+        let many = format!("{named}b: [{}*a]\n", "*a, ".repeat(2047));
+        assert!(load(&many).unwrap_err().contains("nodes"));
     }
 
     #[test]
