@@ -776,6 +776,10 @@ pub fn scope_begin(age_ns: i64) -> Scope {
 pub fn scope_end(s: &Scope) {
     let _ = here(|h| {
         let d = &mut h.dl;
+        // A scope the parent opened, ending in a forked child: the child counts none of them.
+        if d.open == 0 {
+            return;
+        }
         d.open -= 1;
         d.left = s.outer_left;
         if d.edf >= 0 {
@@ -1016,6 +1020,24 @@ mod tests {
         assert!(held_by().keys().all(|k| !k.starts_with("bind_threads")));
     }
 
+    /// The wait status of a forked child that exits with what `f` returns, or by SIGALRM after 10 s.
+    fn in_child(f: impl FnOnce() -> i32) -> i32 {
+        // SAFETY: the child calls nothing but `f`, and ends by a signal if that blocks.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            // SAFETY: no preconditions.
+            unsafe { libc::alarm(10) };
+            let code = f();
+            // SAFETY: no preconditions.
+            unsafe { libc::_exit(code) };
+        }
+        let mut status = 0;
+        // SAFETY: `status` is valid for the call to fill.
+        let got = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        assert!(got > 0);
+        status
+    }
+
     #[test]
     fn a_child_forked_while_a_thread_reads_the_counts_can_read_them() {
         apply_checked_stage(&Stage {
@@ -1030,21 +1052,37 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
         });
         rx.recv().expect("the thread holds the counts");
-        // SAFETY: the child calls nothing but what follows, and ends by a signal if that blocks.
-        let pid = unsafe { libc::fork() };
-        if pid == 0 {
-            // SAFETY: no preconditions.
-            unsafe { libc::alarm(10) };
+        let status = in_child(|| {
             let _ = counts_of("fork_counts");
-            // SAFETY: no preconditions.
-            unsafe { libc::_exit(0) };
-        }
-        let mut status = 0;
-        // SAFETY: `status` is valid for the call to fill.
-        let got = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+            0
+        });
         holder.join().expect("the holder ends");
-        assert!(got > 0);
         assert_eq!(status, 0, "the child waits for the counts");
+    }
+
+    #[test]
+    fn a_scope_the_child_inherited_ends_without_opening_the_next_one_to_a_bind() {
+        let stage = |node: &str| Stage {
+            node: node.to_owned(),
+            ..Stage::default()
+        };
+        apply_checked_stage(&stage("/fork_scope")).expect("nobody else holds this stage");
+        let inherited = scope_begin(0);
+        let status = in_child(|| {
+            scope_end(&inherited);
+            let own = scope_begin(0);
+            let inside = apply_checked_stage(&stage("/fork_scope_child"));
+            scope_end(&own);
+            let after = apply_checked_stage(&stage("/fork_scope_child"));
+            i32::from(inside.is_ok()) + 2 * i32::from(after.is_err())
+        });
+        scope_end(&inherited);
+        assert!(libc::WIFEXITED(status), "the child ended by a signal");
+        assert_eq!(
+            libc::WEXITSTATUS(status),
+            0,
+            "1: a bind inside the child's scope was accepted, 2: one after it was refused"
+        );
     }
 
     #[test]
