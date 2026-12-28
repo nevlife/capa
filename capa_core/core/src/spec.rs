@@ -1,7 +1,7 @@
 //! The chain file's parser and rules, the one copy C++, Python and the daemon use.
 
 use crate::types::{
-    Children, DEADLINE_BAND, DEADLINE_LEVELS, Kind, Policy, Spec, Stage, Strictness,
+    Children, DEADLINE_BAND, DEADLINE_LEVELS, Kind, Options, Policy, Spec, Stage, Strictness,
 };
 use crate::yaml::{self, Node, Refused};
 use crate::{Error, Result};
@@ -370,14 +370,25 @@ fn parse_stage(n: &Node, chain: &str) -> Parsed<Stage> {
     Ok(st)
 }
 
+fn cpu_set(cpus: &[u32]) -> Vec<u32> {
+    let mut set = cpus.to_vec();
+    set.sort_unstable();
+    set.dedup();
+    set
+}
+
 fn same_declaration(a: &Stage, b: &Stage) -> bool {
+    let unordered = |o: &Options| Options {
+        cpus: cpu_set(&o.cpus), // a set: the order a chain lists it in declares nothing
+        ..o.clone()
+    };
     a.kind == b.kind
         && a.external == b.external
         && a.expect_priority == b.expect_priority
-        && a.opts == b.opts
+        && unordered(&a.opts) == unordered(&b.opts)
         && a.matcher == b.matcher
         && a.holds == b.holds
-        && a.children_cpus == b.children_cpus
+        && cpu_set(&a.children_cpus) == cpu_set(&b.children_cpus)
 }
 
 struct Chain {
@@ -1051,6 +1062,30 @@ mod tests {
         assert_eq!(spec.find("/cam", "grab"), Some(0));
         assert_eq!(spec.find("/log", ""), Some(1));
         assert!(spec.stage("/cam", "x").is_err());
+    }
+
+    #[test]
+    fn a_shared_stage_may_list_its_cpus_in_another_order() {
+        let two = |one: &str, other: &str, key: &str| {
+            load_text(&format!(
+                "capa:\n  chains:\n    a:\n      target: soft\n      stages:\n        \
+                 - {{node: /s, policy: fifo, priority: 20, cpus: [0], {key}: {one}}}\n    \
+                 b:\n      target: soft\n      stages:\n        \
+                 - {{node: /s, policy: fifo, priority: 20, cpus: [0], {key}: {other}}}\n"
+            ))
+        };
+        assert!(two("[2, 3]", "[3, 2]", "children_cpus").is_ok());
+        assert!(two("[2, 3]", "[2, 4]", "children_cpus").is_err());
+        let cpus = |one: &str, other: &str| {
+            load_text(&format!(
+                "capa:\n  chains:\n    a:\n      target: soft\n      stages:\n        \
+                 - {{node: /s, policy: fifo, priority: 20, cpus: {one}}}\n    \
+                 b:\n      target: soft\n      stages:\n        \
+                 - {{node: /s, policy: fifo, priority: 20, cpus: {other}}}\n"
+            ))
+        };
+        assert!(cpus("[2, 3]", "[3, 2]").is_ok());
+        assert!(cpus("[2, 3]", "[2]").is_err());
     }
 
     #[test]
