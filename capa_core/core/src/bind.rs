@@ -91,6 +91,8 @@ struct Hold {
     earlier: Vec<Task>,
     /// Waiting for, or set by, the daemon.
     ask: bool,
+    /// Its thread is being set to another stage: nobody else's yet, and in no record.
+    leaving: bool,
 }
 
 struct Claims {
@@ -117,6 +119,7 @@ fn republish(c: &Claims) -> std::result::Result<(), String> {
     let entries: Vec<record::Entry> = c
         .by_stage
         .values()
+        .filter(|h| !h.leaving)
         .map(|h| record::Entry {
             node: h.node.clone(),
             group: h.group.clone(),
@@ -532,8 +535,7 @@ fn register_edf(stage: &Stage, here: &mut Deadline) -> Finding {
     )
 }
 
-/// Takes the claim of `name` for this thread, letting go of the stage it held. Returns that
-/// stage's claim, to put back if the apply fails.
+/// Claims `name` for this thread. The stage it held, returned, stays its own until the apply ends.
 fn claim(stage: &Stage, name: &str) -> Result<Option<(String, Hold)>> {
     let held = here(|h| h.held.clone()).unwrap_or_default();
     // Taken before the thread is set, so a thread it starts afterwards is never among them.
@@ -557,8 +559,8 @@ fn claim(stage: &Stage, name: &str) -> Result<Option<(String, Hold)>> {
             // The same thread again: what it started since the first bind is still its children.
             earlier.clone_from(&other.earlier);
         }
-        if !held.is_empty() {
-            c.by_stage.remove(&held);
+        if let Some(h) = c.by_stage.get_mut(&held) {
+            h.leaving = true;
         }
         c.by_stage.insert(
             name.to_owned(),
@@ -569,6 +571,7 @@ fn claim(stage: &Stage, name: &str) -> Result<Option<(String, Hold)>> {
                 name: stage.name.clone(),
                 earlier,
                 ask: false,
+                leaving: false,
             },
         );
         let _ = here(|h| name.clone_into(&mut h.held));
@@ -661,7 +664,10 @@ pub fn apply_checked_stage(stage: &Stage) -> Result<Report> {
             };
         }
     }
-    let c = claims();
+    let mut c = claims();
+    if let Some((left, _)) = before.filter(|(n, _)| *n != name) {
+        c.by_stage.remove(&left);
+    }
     if let Err(why) = republish(&c) {
         rep.findings.push(Finding {
             id: "record".to_owned(),
@@ -864,6 +870,7 @@ pub(crate) fn held_by() -> BTreeMap<String, i32> {
     claims()
         .by_stage
         .iter()
+        .filter(|(_, h)| !h.leaving)
         .map(|(k, h)| (k.clone(), h.tid))
         .collect()
 }
