@@ -8,18 +8,22 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <string>
 #include <thread>
 
 // Which thread runs a process's signal handler. The kernel offers a process-directed signal to
 // the thread it suggests first (complete_signal() in kernel/signal.c): the first thread for kill()
 // and a terminal, the forking thread for SIGCHLD. Another thread takes it only when that one does
-// not want it (wants_signal(): blocked, exiting, stopped, or asleep with a signal pending).
+// not want it (wants_signal(): blocked, exiting, stopped, or asleep with a signal pending), or when
+// it unblocks signals while this one is still pending for the process. glibc blocks every signal
+// inside fork() and pthread_create().
 
 namespace fs = std::filesystem;
 
@@ -137,6 +141,7 @@ TEST(Kernel, AProcessSignalGoesToTheFirstThreadFirst)
   block(SIGUSR1, SIG_UNBLOCK);
 }
 
+// The child exits once no thread is inside fork() or pthread_create().
 TEST(Kernel, SigchldGoesToTheThreadThatForkedTheChild)
 {
   Handler h(SIGCHLD);
@@ -144,16 +149,25 @@ TEST(Kernel, SigchldGoesToTheThreadThatForkedTheChild)
   for (int i = 0; i < 20; ++i) {
     taker = 0;
     std::atomic<int> forker{0};
+    std::array<int, 2> gate{};
+    ASSERT_EQ(::pipe(gate.data()), 0);
+    std::promise<void> forked;
     std::thread f([&] {
       forker = gettid_now();
       const pid_t child = ::fork();
       if (child == 0) {
-        ::_exit(0);
+        ::close(gate[1]);
+        char c = 0;
+        ::_exit(::read(gate[0], &c, 1) == 0 ? 0 : 1);
       }
+      forked.set_value();
       wait_for_taker();
       ::waitpid(child, nullptr, 0);
     });
+    forked.get_future().wait();
+    ::close(gate[1]);
     f.join();
+    ::close(gate[0]);
     EXPECT_EQ(taker.load(), forker.load());
   }
 }
