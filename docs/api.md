@@ -181,7 +181,7 @@ rep = capa::bind("/perception_node", "infer");  // CAPA_SPEC의 stage
 - `apply_checked(opts, strict=Soft, control_priority=0)`는 `preflight`를 먼저 실행한다. 판정이 적용을 막으면 스레드를 바꾸기 전에 `ErrorKind::Failed`로 거절한다. 통과하면 스레드에 적용하고 커널에서 되읽는다. 되읽은 policy, priority, `SCHED_RESET_ON_FORK` 플래그(`children`)는 요청과 같아야 하고, 스레드의 CPU는 요청한 CPU 안에 있어야 한다(cpuset이 마스크를 좁힐 가능성이 있다). 어긋나면 거절하며, 이때 스레드는 이미 바뀐 상태다.
 - `Strictness`는 `Warn` 처리를 정한다. `Soft`면 Warn을 report로 반환하고, `Hard`면 거절한다. `Fail`은 둘 다 거절한다.
 - `apply_checked(stage)`와 `bind`는 stage 전체를 받으므로 체인의 strictness도 함께 받는다. 이때 report의 `priority-order`는 Ok다. 순서는 파일을 읽을 때 검사했기 때문이다.
-- 한 stage에는 스레드 하나만 적용한다. 이 프로세스의 살아 있는 스레드가 stage를 점유한 동안 다른 스레드가 같은 stage를 적용하면 `ErrorKind::InvalidArgument`로 거절한다. 점유한 스레드의 재적용은 허용하고, 점유한 스레드가 종료되면 stage가 해제된다.
+- 한 stage에는 스레드 하나만 적용한다. 이 프로세스의 살아 있는 스레드가 stage를 점유한 동안 다른 스레드가 같은 stage를 적용하면 `ErrorKind::InvalidArgument`로 거절한다. 점유한 스레드가 다른 stage를 적용하는 동안에도, 적용이 끝날 때까지 원래 stage를 점유한다. 점유한 스레드의 재적용은 허용하고, 점유한 스레드가 종료되면 stage가 해제된다.
 - 아무것도 요청하지 않는 `Options`는 판정을 포함해 아무것도 하지 않고 빈 report를 반환한다.
 - `Options::validate()`는 다르게 해석 가능한 요청을 거절한다. priority 1..99 없이 RT 정책만 준 것, RT 정책 없이 priority를 준 것, RT 정책 없이 `children = Inherit`을 준 것, 커널의 CPU 집합 크기를 넘는 CPU 번호다.
 - 커널이 거절하면 `ErrorKind::System`으로 거절하고 `code`에 errno를 담는다. 요청보다 낮은 설정으로 바꿔 적용하지 않는다.
@@ -433,7 +433,7 @@ capa::Report spent = capa::verify(stage, tid, std::chrono::seconds(1));  // 카�
 
 `signals`는 RT 스레드에 대해, 프로세스에 handler가 있고 이 스레드가 막지 않은 SIGINT, SIGTERM, SIGCHLD를 판정한다.
 
-- 커널은 프로세스에 온 시그널을 정해진 스레드에 먼저 전달한다. `kill`과 터미널이 보낸 시그널은 첫 스레드(tid가 pid인 스레드)가, SIGCHLD는 그 자식을 fork한 스레드가 먼저 받는다.
+- 커널은 프로세스에 온 시그널을 정해진 스레드에 먼저 전달한다. `kill`과 터미널이 보낸 시그널은 첫 스레드(tid가 pid인 스레드)가, SIGCHLD는 그 자식을 fork한 스레드가 먼저 받는다. 자식이 `fork()`가 돌아오기 전에 종료하면 다른 스레드가 받을 가능성이 있다.
 - 다른 스레드는 그 스레드가 시그널을 막았거나, 종료 중이거나, 멈췄거나, 이미 대기 중인 시그널을 둔 채 잠든 경우에만 받는다.
 - Warn: 이 스레드가 첫 스레드다. 첫 스레드가 그 시그널을 막거나 이미 종료됐다. SIGCHLD에 handler가 있다(fork한 스레드가 막으면 임의의 스레드가 받고, `system()`이 막는다).
 - Info: SIGINT, SIGTERM을 첫 스레드가 먼저 받는다.
