@@ -146,11 +146,18 @@ pub struct StageCounts {
     stuck: AtomicBool,
 }
 
-static COUNTS: Mutex<BTreeMap<String, Arc<StageCounts>>> = Mutex::new(BTreeMap::new());
+type Counts = BTreeMap<String, Arc<StageCounts>>;
+
+static COUNTS: Mutex<Counts> = Mutex::new(BTreeMap::new());
+
+fn counts() -> MutexGuard<'static, Counts> {
+    COUNTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn counts_of(stage: &str) -> Arc<StageCounts> {
-    let mut all = COUNTS.lock().unwrap_or_else(PoisonError::into_inner);
-    all.entry(stage.to_owned())
+    handle_forks();
+    counts()
+        .entry(stage.to_owned())
         .or_insert_with(|| {
             Arc::new(StageCounts {
                 name: stage.to_owned(),
@@ -326,16 +333,16 @@ fn here<T>(f: impl FnOnce(&mut Here) -> T) -> Option<T> {
 }
 
 thread_local! {
-    // The claims, locked across a fork by the forking thread, which runs all three handlers.
-    static FORK_GUARD: RefCell<Option<MutexGuard<'static, Claims>>> = const { RefCell::new(None) };
+    // Held across a fork, so the child inherits no locked mutex; one thread runs all three handlers.
+    static FORK_GUARD: RefCell<Option<(MutexGuard<'static, Claims>, MutexGuard<'static, Counts>)>> =
+        const { RefCell::new(None) };
 }
 
 // A forked child has one thread and none of the parent's stages, and the parent's record is not
 // its to write. Nor is the parent's capa_edf file: a registration through it would outlive the
-// child, so the child opens its own. Holding the lock across fork keeps the child from inheriting
-// a locked mutex.
+// child, so the child opens its own.
 extern "C" fn on_fork_prepare() {
-    let guard = claims();
+    let guard = (claims(), counts());
     let _ = FORK_GUARD.try_with(|g| *g.borrow_mut() = Some(guard));
 }
 
@@ -348,7 +355,7 @@ extern "C" fn on_fork_child() {
         .try_with(|g| g.borrow_mut().take())
         .ok()
         .flatten();
-    if let Some(mut c) = guard {
+    if let Some((mut c, _counts)) = guard {
         c.by_stage.clear();
         if c.edf >= 0 {
             // SAFETY: the inherited descriptor is the parent's capa_edf file, which only this
@@ -362,6 +369,21 @@ extern "C" fn on_fork_child() {
         h.dl = Deadline::default();
     });
     record::forget_after_fork();
+}
+
+static ATFORK: Once = Once::new();
+
+fn handle_forks() {
+    ATFORK.call_once(|| {
+        // SAFETY: the handlers live as long as the process; a refusal leaves fork as it was.
+        let _ = unsafe {
+            libc::pthread_atfork(
+                Some(on_fork_prepare),
+                Some(on_fork_parent),
+                Some(on_fork_child),
+            )
+        };
+    });
 }
 
 // capad reads the records once a second (its default --interval), so this leaves it a few passes.
@@ -579,8 +601,6 @@ fn claim(stage: &Stage, name: &str) -> Result<Option<(String, Hold)>> {
     Ok(before)
 }
 
-static ATFORK: Once = Once::new();
-
 /// Applies `stage` to the calling thread, which then holds it. One stage names one thread: two
 /// threads under one declaration would leave the file describing neither, so the second is
 /// refused while the first is alive.
@@ -599,17 +619,7 @@ pub fn apply_checked_stage(stage: &Stage) -> Result<Report> {
              since it would end on the new stage's state"
         )));
     }
-    ATFORK.call_once(|| {
-        // SAFETY: the handlers are plain functions that live as long as the process. A refusal
-        // (ENOMEM) leaves fork as it was.
-        let _ = unsafe {
-            libc::pthread_atfork(
-                Some(on_fork_prepare),
-                Some(on_fork_parent),
-                Some(on_fork_child),
-            )
-        };
-    });
+    handle_forks();
 
     // A failed apply leaves the thread as it was, so its claim goes back to what it was.
     let before = claim(stage, &name)?;
@@ -1004,6 +1014,37 @@ mod tests {
             t.join().expect("a binding thread ends");
         }
         assert!(held_by().keys().all(|k| !k.starts_with("bind_threads")));
+    }
+
+    #[test]
+    fn a_child_forked_while_a_thread_reads_the_counts_can_read_them() {
+        apply_checked_stage(&Stage {
+            node: "/fork_counts".to_owned(),
+            ..Stage::default()
+        })
+        .expect("nobody else holds this stage");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _all = COUNTS.lock();
+            tx.send(()).expect("the test waits");
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        rx.recv().expect("the thread holds the counts");
+        // SAFETY: the child calls nothing but what follows, and ends by a signal if that blocks.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            // SAFETY: no preconditions.
+            unsafe { libc::alarm(10) };
+            let _ = counts_of("fork_counts");
+            // SAFETY: no preconditions.
+            unsafe { libc::_exit(0) };
+        }
+        let mut status = 0;
+        // SAFETY: `status` is valid for the call to fill.
+        let got = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        holder.join().expect("the holder ends");
+        assert!(got > 0);
+        assert_eq!(status, 0, "the child waits for the counts");
     }
 
     #[test]
