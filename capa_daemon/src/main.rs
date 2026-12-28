@@ -17,6 +17,7 @@ use capad::signals::{Signal, Signals};
 /// How long a pass may go without walking /proc, for what the events cannot say: a matched thread
 /// that came and went while the socket was being read, or a kernel that stopped sending.
 const RESCAN: Duration = Duration::from_secs(30);
+const LONGEST: f64 = 9.2e18; // seconds: past this a wait's signed count of them overflows
 
 fn print(lines: Vec<String>) {
     for l in lines {
@@ -41,7 +42,7 @@ fn main() -> ExitCode {
                 None => return usage(),
             },
             "--interval" => match args.next().and_then(|s| s.parse::<f64>().ok()) {
-                Some(s) if s > 0.0 && s.is_finite() => interval = s,
+                Some(s) if s > 0.0 && s < LONGEST => interval = s,
                 _ => return usage(),
             },
             "--once" => once = true,

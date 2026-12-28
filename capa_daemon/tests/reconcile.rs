@@ -997,3 +997,18 @@ fn a_file_that_is_no_record_leaves_the_sleep_to_the_interval() {
     assert!(began.elapsed() >= interval);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+// An interval longer than a wait can take is refused at the command line, as any other bad
+// argument is, instead of ending the daemon once it first sleeps.
+#[test]
+fn an_interval_too_long_to_wait_is_refused() {
+    let f = SpecFile::new(&match_spec("capad_t_long", cpus()[0]));
+    for interval in ["1e19", "1e20", "inf"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_capad"))
+            .args(["--spec", &f.path, "--once", "--interval", interval])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "--interval {interval}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("usage:"));
+    }
+}
