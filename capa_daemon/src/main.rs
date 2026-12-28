@@ -1,7 +1,7 @@
 //! capad [--spec FILE] [--interval SEC] [--once]
 //!
 //! Between passes it reads process events; a pass walks /proc when one may change a matched
-//! stage, once every RESCAN, or every pass without the events.
+//! stage, once every RESCAN, or every pass without the events; a changed record brings one too.
 //!
 //! SIGHUP rereads the file, keeping the old one if the new breaks a rule. SIGTERM and SIGINT put
 //! back what it set and exit; --once runs one pass and leaves it. Both first take over a crash's.
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use capad::procevents::ProcEvents;
 use capad::reconcile::Reconciler;
+use capad::records::{self, RecordEvents, Woke};
 use capad::signals::{Signal, Signals};
 
 /// How long a pass may go without walking /proc, for what the events cannot say: a matched thread
@@ -65,12 +66,15 @@ fn main() -> ExitCode {
         print(rec.pass());
         return ExitCode::SUCCESS;
     }
+    watch(rec, &path, interval)
+}
 
+fn watch(mut rec: Reconciler, path: &str, interval: f64) -> ExitCode {
     // Blocked before recover, so a reload sent at start waits instead of killing the daemon.
     let signals = match Signals::block() {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("capad: pthread_sigmask: {e}");
+            eprintln!("capad: signals: {e}");
             return ExitCode::from(1);
         }
     };
@@ -83,8 +87,17 @@ fn main() -> ExitCode {
             None
         }
     };
+    let mut changes = match RecordEvents::open(&capad::capa::record_dir()) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("capad: no record events ({e}), {}", records::LOST);
+            None
+        }
+    };
+    let interval = Duration::from_secs_f64(interval);
     let mut walk = true;
     let mut walked = Instant::now();
+    let mut began = Instant::now();
     loop {
         if let Some(socket) = &events {
             match socket.drain(|event| rec.matters(event)) {
@@ -95,6 +108,11 @@ fn main() -> ExitCode {
                 }
             }
         }
+        // The pass reads every record, so what the events said until here is in it.
+        if let Some(Err(e)) = changes.as_ref().map(RecordEvents::drain) {
+            eprintln!("capad: record events lost ({e}), {}", records::LOST);
+            changes = None;
+        }
         if walk || events.is_none() || walked.elapsed() >= RESCAN {
             print(rec.pass());
             walked = Instant::now();
@@ -102,9 +120,18 @@ fn main() -> ExitCode {
         } else {
             print(rec.pass_quiet());
         }
-        match signals.wait(Duration::from_secs_f64(interval)) {
-            Ok(None) => {}
-            Ok(Some(Signal::Reload)) => match Reconciler::load(&path) {
+        let woke = match records::sleep(&signals, &mut changes, interval, began.elapsed()) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("capad: wait: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        began = Instant::now();
+        match woke {
+            Woke::Interval => {}
+            Woke::Changed(since) => began = since,
+            Woke::Signal(Signal::Reload) => match Reconciler::load(path) {
                 Ok(mut next) => {
                     print(next.adopt(&mut rec));
                     rec = next;
@@ -113,13 +140,9 @@ fn main() -> ExitCode {
                 }
                 Err(e) => eprintln!("capad: reload refused, keeping the old file: {e}"),
             },
-            Ok(Some(Signal::Stop)) => {
+            Woke::Signal(Signal::Stop) => {
                 print(rec.restore());
                 return ExitCode::SUCCESS;
-            }
-            Err(e) => {
-                eprintln!("capad: sigtimedwait: {e}");
-                return ExitCode::from(1);
             }
         }
     }

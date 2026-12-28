@@ -12,11 +12,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use capad::capa::{self, Match};
 use capad::procevents::{Event, ProcEvents};
 use capad::reconcile::{Reconciler, Roots, find_threads};
+use capad::records::{self, RecordEvents, Woke};
+use capad::signals::Signals;
 
 fn serial() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
@@ -801,4 +803,197 @@ fn the_kernel_reports_a_named_thread() {
     target.rename("capad_t_event");
     thread::sleep(Duration::from_millis(100));
     assert!(events.drain(|e| rec.matters(e)).unwrap());
+}
+
+/// How long a test waits for capad before it fails.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// capad itself, not a Reconciler, and what it prints.
+struct Daemon {
+    proc: Child,
+    lines: mpsc::Receiver<String>,
+}
+
+impl Daemon {
+    /// Returns when the first pass is over: a pass ends by writing the state file.
+    fn start(spec: &SpecFile, interval: &str) -> Self {
+        let state = PathBuf::from(capa::daemon_dir().unwrap()).join("capad.state");
+        let _ = fs::remove_file(&state);
+        let mut proc = Command::new(env!("CARGO_BIN_EXE_capad"))
+            .args(["--spec", &spec.path, "--interval", interval])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, lines) = mpsc::channel();
+        let stderr = BufReader::new(proc.stderr.take().unwrap());
+        thread::spawn(move || {
+            for line in stderr.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let daemon = Self { proc, lines };
+        let end = Instant::now() + WAIT;
+        while !state.exists() {
+            assert!(Instant::now() < end, "capad ended no pass within {WAIT:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        daemon
+    }
+
+    /// Waits for a line with `needle`.
+    fn line(&self, needle: &str) {
+        let end = Instant::now() + WAIT;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let line = self.lines.recv_timeout(left).unwrap_or_else(|e| {
+                panic!("capad printed no line with {needle:?} within {WAIT:?}: {e}")
+            });
+            if line.contains(needle) {
+                return;
+            }
+        }
+    }
+
+    fn signal(&self, name: &str) {
+        let sent = Command::new("kill")
+            .args([name, &self.proc.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success(), "kill {name}");
+    }
+}
+
+impl Daemon {
+    /// Sends SIGTERM and waits for capad to end; true when it says it stopped cleanly.
+    fn stops(&mut self) -> bool {
+        self.signal("-TERM");
+        let end = Instant::now() + WAIT;
+        loop {
+            if let Some(status) = self.proc.try_wait().unwrap() {
+                return status.success();
+            }
+            assert!(
+                Instant::now() < end,
+                "capad did not end within {WAIT:?} of SIGTERM"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.proc.kill();
+        let _ = self.proc.wait();
+    }
+}
+
+// capad sleeps its interval between passes. A bind record that changes ends the sleep, so a thread
+// that binds or asks is not left for the interval to pass; the signals still end the sleep too.
+#[test]
+fn a_record_that_changes_wakes_capad_before_its_interval() {
+    let _serial = serial();
+    let first = cpus()[0];
+    let f = SpecFile::new(&format!(
+        "capa:\n  chains:\n    c:\n      target: soft\n      stages:\n        - node: /holder\n          \
+         cpus: [{first}]\n"
+    ));
+    let mut daemon = Daemon::start(&f, "3600");
+    let h = Holder::start("child", &f, first);
+    daemon.line(&format!("tid {}", h.bound));
+    // This one changes its record while capad leaves the events unread after the pass above, or
+    // after it; neither loses it.
+    let second = Holder::start("child", &f, first);
+    daemon.line(&format!("tid {}", second.bound));
+    daemon.signal("-HUP");
+    daemon.line("reloaded");
+    assert!(daemon.stops());
+}
+
+// An interval shorter than a pass leaves no time to sleep. The signals are taken all the same.
+#[test]
+fn an_interval_too_short_to_sleep_still_takes_the_signals() {
+    let _serial = serial();
+    let f = SpecFile::new(&format!(
+        "capa:\n  chains:\n    c:\n      target: soft\n      stages:\n        - node: /holder\n          \
+         cpus: [{}]\n",
+        cpus()[0]
+    ));
+    let mut daemon = Daemon::start(&f, "0.00000001");
+    daemon.signal("-HUP");
+    daemon.line("reloaded");
+    assert!(daemon.stops());
+}
+
+// An event says when to read the records, so only a record's name counts: not another file where
+// the records are, not a record still being created, and not this process's own.
+#[test]
+fn record_events_tell_a_record_from_another_file() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("capad_events_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let events = RecordEvents::open(dir.to_str().unwrap()).unwrap();
+    fs::write(dir.join("other"), "x").unwrap();
+    fs::write(dir.join(".capa.creating.abc"), "x").unwrap();
+    fs::write(dir.join(format!("capa.{}.1", std::process::id())), "x").unwrap();
+    assert!(!events.drain().unwrap(), "no record of another process");
+    fs::rename(dir.join(".capa.creating.abc"), dir.join("capa.1.2")).unwrap();
+    assert!(events.drain().unwrap(), "a record renamed into place");
+    assert!(
+        !events.drain().unwrap(),
+        "the drain before emptied the queue"
+    );
+    fs::write(dir.join("capa.1.2"), "y").unwrap();
+    assert!(events.drain().unwrap(), "a record written");
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(events.drain().is_err(), "the watch went with its directory");
+}
+
+// Any user can change a file where the records are. After work that took some time the events
+// stay unread for nine times that, so what they bring takes a tenth of the time at most.
+#[test]
+fn record_events_stay_unread_for_nine_times_the_work() {
+    assert_eq!(records::hold_after(Duration::ZERO), records::GAP);
+    assert_eq!(records::hold_after(records::GAP / 9), records::GAP);
+    let spent = Duration::from_millis(130);
+    assert_eq!(records::hold_after(spent), 9 * spent);
+}
+
+fn watched_dir(name: &str) -> (PathBuf, Option<RecordEvents>) {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("capad_{name}_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let events = RecordEvents::open(dir.to_str().unwrap()).unwrap();
+    (dir, Some(events))
+}
+
+// A record that changed while the events were left unread ends the sleep when they are read
+// again, not before: the sleep lasts the hold, and it is the change that ends it.
+#[test]
+fn a_changed_record_ends_the_sleep_only_after_the_hold() {
+    let (dir, mut changes) = watched_dir("hold");
+    let signals = Signals::block().unwrap();
+    fs::write(dir.join("capa.1.2"), "x").unwrap();
+    let spent = Duration::from_millis(30);
+    let began = Instant::now();
+    let woke = records::sleep(&signals, &mut changes, WAIT, spent).unwrap();
+    assert!(matches!(woke, Woke::Changed(_)), "the interval ended it");
+    assert!(began.elapsed() >= records::hold_after(spent));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+// A file that is no record ends no sleep: the interval does.
+#[test]
+fn a_file_that_is_no_record_leaves_the_sleep_to_the_interval() {
+    let (dir, mut changes) = watched_dir("other");
+    let signals = Signals::block().unwrap();
+    fs::write(dir.join("other"), "x").unwrap();
+    let interval = 3 * records::GAP;
+    let began = Instant::now();
+    let woke = records::sleep(&signals, &mut changes, interval, Duration::ZERO).unwrap();
+    assert!(matches!(woke, Woke::Interval), "something else ended it");
+    assert!(began.elapsed() >= interval);
+    fs::remove_dir_all(&dir).unwrap();
 }

@@ -3,7 +3,9 @@
 
 #![allow(unsafe_code)]
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
 use std::time::Duration;
 
 pub enum Signal {
@@ -11,8 +13,14 @@ pub enum Signal {
     Stop,
 }
 
+pub enum Wake {
+    Timeout,
+    Signal(Signal),
+    Readable,
+}
+
 pub struct Signals {
-    set: libc::sigset_t,
+    queue: File,
 }
 
 impl Signals {
@@ -32,28 +40,58 @@ impl Signals {
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc));
         }
-        Ok(Self { set })
+        // SAFETY: `set` is initialised and the call keeps no pointer to it.
+        let raw =
+            unsafe { libc::signalfd(-1, &raw const set, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a descriptor just opened here and owned by nothing else.
+        let queue = unsafe { File::from_raw_fd(raw) };
+        Ok(Self { queue })
     }
 
-    /// The next of the three within `timeout`, or None when the timeout comes first.
-    pub fn wait(&self, timeout: Duration) -> io::Result<Option<Signal>> {
+    /// The next of the three within `timeout`, or `other` becoming readable; a signal first.
+    pub fn wait(&self, timeout: Duration, other: Option<BorrowedFd<'_>>) -> io::Result<Wake> {
         let ts = libc::timespec {
             tv_sec: timeout.as_secs() as libc::time_t,
             tv_nsec: libc::c_long::from(timeout.subsec_nanos()),
         };
-        // SAFETY: both pointers are to live values of the right type; a null siginfo is allowed.
-        let sig =
-            unsafe { libc::sigtimedwait(&raw const self.set, std::ptr::null_mut(), &raw const ts) };
-        match sig {
-            libc::SIGHUP => Ok(Some(Signal::Reload)),
-            libc::SIGTERM | libc::SIGINT => Ok(Some(Signal::Stop)),
-            _ => {
-                let e = io::Error::last_os_error();
-                match e.raw_os_error() {
-                    Some(libc::EAGAIN | libc::EINTR) => Ok(None),
-                    _ => Err(e),
-                }
-            }
+        let mut fds = [
+            self.queue.as_raw_fd(),
+            other.map_or(-1, |fd| fd.as_raw_fd()),
+        ]
+        .map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        // SAFETY: two live pollfds and the count says so; `ts` is live; a null mask is allowed.
+        let ready = unsafe { libc::ppoll(fds.as_mut_ptr(), 2, &raw const ts, std::ptr::null()) };
+        if ready < 0 {
+            let e = io::Error::last_os_error();
+            return match e.kind() {
+                io::ErrorKind::Interrupted => Ok(Wake::Timeout),
+                _ => Err(e),
+            };
         }
+        if fds[0].revents != 0 {
+            return self.take();
+        }
+        Ok(if fds[1].revents == 0 {
+            Wake::Timeout
+        } else {
+            Wake::Readable
+        })
+    }
+
+    fn take(&self) -> io::Result<Wake> {
+        let mut info = [0_u8; size_of::<libc::signalfd_siginfo>()];
+        (&self.queue).read_exact(&mut info)?;
+        let [a, b, c, d, ..] = info; // ssi_signo, the first field
+        Ok(match u32::from_ne_bytes([a, b, c, d]).cast_signed() {
+            libc::SIGHUP => Wake::Signal(Signal::Reload),
+            _ => Wake::Signal(Signal::Stop),
+        })
     }
 }

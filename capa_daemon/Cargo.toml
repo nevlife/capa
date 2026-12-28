@@ -17,8 +17,8 @@ path = "src/main.rs"
 capa_core = { path = "../capa_core/core" }
 libc = "0.2"
 
-# Unsafe code is refused except where a module allows it: the signal mask and the process events
-# socket.
+# Unsafe code is refused except where a module allows it: the signal mask, the process events
+# socket and the record events.
 [lints.rust]
 unsafe_code = "deny"
 

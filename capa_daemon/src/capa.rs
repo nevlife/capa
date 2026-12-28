@@ -175,6 +175,14 @@ pub fn task_starttime(pid: i32, tid: i32) -> u64 {
     capa_core::record::task_starttime(pid, tid)
 }
 
+pub fn record_dir() -> String {
+    capa_core::record::bind_dir()
+}
+
+pub fn record_pid(name: &std::ffi::OsStr) -> Option<i32> {
+    capa_core::record::record_pid(name)
+}
+
 pub fn bind(target: &str) -> Result<(), Error> {
     bind::bind(target, "").map(|_| ())
 }

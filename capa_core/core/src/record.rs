@@ -212,6 +212,14 @@ fn record_name(entry: &OsStr) -> Option<(i32, u64)> {
     (pid > 0).then_some((pid, start))
 }
 
+pub fn bind_dir() -> String {
+    dir_of(Writer::Bind)
+}
+
+pub fn record_pid(name: &OsStr) -> Option<i32> {
+    record_name(name).map(|(pid, _)| pid)
+}
+
 // A regular file, not reached through a link, writable by its owner only. O_NONBLOCK so that a
 // fifo under a record's name cannot stall the open.
 fn open_record(dir: &File, name: &OsStr) -> Option<(File, fs::Metadata)> {
