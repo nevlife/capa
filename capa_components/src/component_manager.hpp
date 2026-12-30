@@ -1,5 +1,5 @@
-#ifndef CAPA_ROS_COMPONENT_MANAGER_HPP
-#define CAPA_ROS_COMPONENT_MANAGER_HPP
+#ifndef CAPA_COMPONENTS_COMPONENT_MANAGER_HPP
+#define CAPA_COMPONENTS_COMPONENT_MANAGER_HPP
 
 #include "capa/spec.hpp"
 
@@ -38,4 +38,4 @@ std::vector<std::string> unbound_stages(
 
 }  // namespace capa
 
-#endif  // CAPA_ROS_COMPONENT_MANAGER_HPP
+#endif  // CAPA_COMPONENTS_COMPONENT_MANAGER_HPP

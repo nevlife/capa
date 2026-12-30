@@ -14,7 +14,7 @@
 #include <cstdint>
 #include <string>
 
-namespace capa_ros_test
+namespace capa_components_test
 {
 
 // odom and a flux subscription of stamped frames in the default group, traj and map in groups of
@@ -75,6 +75,6 @@ private:
   rclcpp::Publisher<std_msgs::msg::UInt64>::SharedPtr imu_at_;
 };
 
-}  // namespace capa_ros_test
+}  // namespace capa_components_test
 
-RCLCPP_COMPONENTS_REGISTER_NODE(capa_ros_test::Planner)
+RCLCPP_COMPONENTS_REGISTER_NODE(capa_components_test::Planner)

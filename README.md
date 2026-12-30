@@ -23,13 +23,14 @@ capa::Result<void> hooked = capa::flux::bind(ex, *node, group, "grab");      // 
 코드 수정이 불가능한 컴포넌트 노드의 스레드에는 컨테이너가 적용한다.
 
 ```bash
-CAPA_SPEC=chain.yaml ros2 run capa_ros capa_component_container
+CAPA_SPEC=chain.yaml ros2 run capa_components capa_component_container
 ```
 
 | 패키지 | 내용 |
 | --- | --- |
 | `capa_core` | ROS 없음. 로직은 Rust crate(`capa_core/core`)에 있고, C ABI(`capa_core/ffi`) 위의 C++17 래퍼가 헤더 `capa/*.hpp`를 제공한다. 체인 파일(`capa::Spec`), `bind`, `spawn`, `apply_checked`, `preflight`, `verify`, `verify_process` |
-| `capa_ros` | ROS 2 콜백 그룹 스레드용. flux `PartitionedExecutor` 그룹에 적용하는 같은 이름의 함수(`capa/flux.hpp`)와 컴포넌트 컨테이너 `capa_component_container` |
+| `capa_ros` | ROS 2 콜백 그룹 스레드용. flux `PartitionedExecutor` 그룹에 적용하는 같은 이름의 함수(`capa/flux.hpp`) |
+| `capa_components` | 컴포넌트 컨테이너 `capa_component_container` |
 | `capa_py` | 같은 이름의 Python(`capa`, `capa.flux`)과 `capa` 명령. `capa check`와 `capa status`는 데몬 없이 읽기만 한다([`docs/cli.md`](docs/cli.md)) |
 | `capa_daemon` | Rust로 작성한 `capad`. 파일이 이름으로 지정한 스레드(인터럽트, DDS, SDK 스레드)에 적용하고, RT 권한이 없는 프로세스의 `bind`를 대신 적용하고, reset 자식을 이동한다([`docs/daemon.md`](docs/daemon.md)) |
 | `capa_example` | C++ 예제 `preflight`, `chain`, `image_pub` |

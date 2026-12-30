@@ -5,7 +5,8 @@ capa는 데이터 경로에 있는 스레드에 OS 스케줄링(정책, 우선�
 | 패키지 | 내용 | 의존 |
 | --- | --- | --- |
 | `capa_core` | ROS 미사용. 체인 파일, 적용, 호스트 preflight, 되읽기, 확인. 로직은 Rust, 헤더는 C++17 | Rust crate `yaml-rust2`, `libc` |
-| `capa_ros` | ROS 2 콜백 그룹 스레드용. flux `PartitionedExecutor`에 적용하는 같은 이름의 함수와 컴포넌트 컨테이너 `capa_component_container` | `capa_core`, `rclcpp`, flux(`flux_cpp`, `flux_components`) |
+| `capa_ros` | ROS 2 콜백 그룹 스레드용. flux `PartitionedExecutor`에 적용하는 같은 이름의 함수 | `capa_core`, `rclcpp`, flux(`flux_cpp`) |
+| `capa_components` | 컴포넌트 컨테이너 `capa_component_container` | `capa_ros`, flux(`flux_components`) |
 | `capa_py` | Python. `capa`(`capa_core`의 이름), `capa.flux`(`capa/flux.hpp`의 이름), `capa` 명령 | `capa_core` |
 
 C++와 Python은 이름, 인자 순서, 기본값이 같다. 언어 때문에 다른 곳은 7절에 있다.
@@ -545,7 +546,7 @@ capa:
 `capa_component_container`는 flux 컴포넌트 컨테이너(`flux::ComponentManager`, 그룹마다 스레드 하나)에 이 규칙을 더한 실행 파일이다. 노드 코드는 capa를 호출하지 않아도 된다.
 
 ```bash
-CAPA_SPEC=chain.yaml ros2 run capa_ros capa_component_container --ros-args -r __node:=planning_container
+CAPA_SPEC=chain.yaml ros2 run capa_components capa_component_container --ros-args -r __node:=planning_container
 ```
 
 | 시점 | 동작 |
@@ -642,7 +643,7 @@ RT stage는 주기적으로 block해야 한다.
 ## 9. flux와의 연결
 
 - `capa_ros`와 `capa.flux`는 flux executor의 `on_thread_start` 훅을 등록하고, 마감이 있는 stage에는 `on_callback` 훅도 등록한다. 컨테이너는 `flux::ComponentManager`의 `callback_hook`을 override한다.
-- `capa_ros`는 flux를 링크한다. 그룹이 가진 flux 구독을 읽어야 하고, 컨테이너가 `flux::ComponentManager`의 하위 클래스이기 때문이다.
+- `capa_ros`는 flux를 링크한다. 그룹이 가진 flux 구독을 읽어야 하기 때문이다. `capa_components`의 컨테이너는 `flux::ComponentManager`의 하위 클래스다.
 - `capa.flux`는 executor를 임의의 객체로 받으므로 flux를 import하지 않는다.
 - flux는 capa를 모르고, `capa_core`는 flux에 의존하지 않는다.
 - 훅, 템플릿, 패키지 구성은 계약에 포함되지 않는다. `capa_ros`와 `capa.flux` 밖의 코드는 이 구성에 의존하지 않는다.

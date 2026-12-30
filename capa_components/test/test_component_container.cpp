@@ -91,10 +91,10 @@ public:
   auto get_component_resources(const std::string & package, const std::string &) const
     -> std::vector<ComponentResource> override
   {
-    if (package != "capa_ros_test") {
+    if (package != "capa_components_test") {
       return {};
     }
-    return {{"capa_ros_test::Planner", CAPA_TEST_COMPONENTS}};
+    return {{"capa_components_test::Planner", CAPA_TEST_COMPONENTS}};
   }
 
   auto started() -> std::map<std::string, std::vector<std::uint32_t>>
@@ -181,8 +181,8 @@ protected:
   auto load_planner() -> std::shared_future<LoadNode::Response::SharedPtr>
   {
     auto request = std::make_shared<LoadNode::Request>();
-    request->package_name = "capa_ros_test";
-    request->plugin_name = "capa_ros_test::Planner";
+    request->package_name = "capa_components_test";
+    request->plugin_name = "capa_components_test::Planner";
     return load_->async_send_request(request).future.share();
   }
 

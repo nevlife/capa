@@ -5,8 +5,7 @@
   <version>0.0.0</version>
   <description>
     capa for ROS 2: applies capa thread scheduling and chain stages to callback group threads,
-    those of a flux PartitionedExecutor and those of capa_component_container, a component
-    container that binds every group the chain file declares.
+    those of a flux PartitionedExecutor.
   </description>
   <maintainer email="nevlife000720@gmail.com">nevlife</maintainer>
   <license>MIT</license>
@@ -14,14 +13,10 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>capa_core</depend>
-  <depend>flux_components</depend>
   <depend>flux_cpp</depend>
   <depend>rclcpp</depend>
-  <depend>rclcpp_components</depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
-  <test_depend>class_loader</test_depend>
-  <test_depend>composition_interfaces</test_depend>
   <test_depend>flux_std_adapters</test_depend>
   <test_depend>std_msgs</test_depend>
 
