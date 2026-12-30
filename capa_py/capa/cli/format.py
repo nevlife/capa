@@ -1,4 +1,7 @@
-"""Turning capa structs into text. Apart from main so tests read the text without a subprocess."""
+"""Turning capa structs into text and into JSON values. Apart from main so tests read the text
+without a subprocess."""
+
+import os
 
 import capa
 
@@ -46,13 +49,23 @@ def notable(report):
     return ", ".join(ids) if ids else "-"
 
 
+_POLICY = {
+    capa.Policy.Inherit: "inherit",
+    capa.Policy.Other: "other",
+    capa.Policy.Fifo: "fifo",
+    capa.Policy.RoundRobin: "rr",
+}
+_SCHED = {
+    os.SCHED_OTHER: "other",
+    os.SCHED_FIFO: "fifo",
+    os.SCHED_RR: "rr",
+    os.SCHED_BATCH: "batch",
+    os.SCHED_IDLE: "idle",
+}
+
+
 def scheduling(opts):
-    policy = {
-        capa.Policy.Inherit: "inherit",
-        capa.Policy.Other: "other",
-        capa.Policy.Fifo: "fifo",
-        capa.Policy.RoundRobin: "rr",
-    }[opts.policy]
+    policy = _POLICY[opts.policy]
     prio = f" {opts.priority}" if opts.priority else ""
     cpus = ",".join(str(c) for c in opts.cpus) if opts.cpus else "any"
     return f"{policy}{prio} cpus {cpus}"
@@ -69,3 +82,67 @@ def table(rows, headers):
     for row in rows:
         out.append("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip())
     return out
+
+
+def declared(s):
+    """What the file asks of a stage; None is a thing it does not ask."""
+    if s.external:
+        return {"expect_priority": s.expect_priority or None}
+    return {
+        "policy": _POLICY[s.opts.policy],
+        "priority": s.opts.priority or None,
+        "cpus": s.opts.cpus or None,
+        "children": s.opts.children.name.lower(),
+        "deadline_ms": round(s.deadline.total_seconds() * 1000) or None,
+    }
+
+
+def observed_values(s, state):
+    """Finding id to `expected` and `actual`, for the findings of verify that compare the two."""
+    actual = {
+        "observed-policy": _SCHED.get(state.policy, str(state.policy)),
+        "observed-priority": state.priority,
+        "observed-cpus": state.cpus,
+        "observed-children": "reset" if state.reset_on_fork else "inherit",
+    }
+    expected = {}
+    if s.external:
+        if s.expect_priority:
+            expected["observed-priority"] = s.expect_priority
+    else:
+        if s.opts.policy != capa.Policy.Inherit:
+            expected["observed-policy"] = _POLICY[s.opts.policy]
+        if s.opts.cpus:
+            expected["observed-cpus"] = s.opts.cpus
+        if s.opts.policy in (capa.Policy.Fifo, capa.Policy.RoundRobin):
+            expected["observed-children"] = s.opts.children.name.lower()
+            # With a deadline the declaration is a range, which only the detail spells out.
+            if not s.deadline:
+                expected["observed-priority"] = s.opts.priority
+    return {
+        id: ({"expected": expected[id]} if id in expected else {}) | {"actual": value}
+        for id, value in actual.items()
+    }
+
+
+def findings_json(findings, values=None):
+    """Every finding, and how many of them are Unknown: a verdict of ok does not cover those. Both
+    are None without a check, which is not a check that found nothing."""
+    if findings is None:
+        return {"unknown": None, "findings": None}
+    return {
+        "unknown": sum(f.verdict == capa.Verdict.Unknown for f in findings),
+        "findings": [
+            {
+                "id": f.id,
+                "verdict": f.verdict.name,
+                "detail": f.detail,
+                **(values or {}).get(f.id, {}),
+            }
+            for f in findings
+        ],
+    }
+
+
+def stage_json(s):
+    return {"stage": stage_name(s), "node": s.node, "group": s.group, "name": s.name}

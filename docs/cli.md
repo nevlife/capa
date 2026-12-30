@@ -14,9 +14,9 @@
 | 1 | 파일을 읽지 못했거나, 규칙을 어겼거나, 거절될 stage가 있거나, 파일 전체가 이 호스트에서 실패한다 | 파일을 읽지 못했거나, 규칙을 어겼거나, 실패가 있다 |
 | 2 | 인자 오류 또는 파일 미지정 | 인자 오류 또는 파일 미지정 |
 
-표의 판정 칸과 finding 목록은 `Ok`, `Warn`, `Fail` finding으로만 정한다. `Unknown` finding(읽지 못한 소스, 파일이 선언하지 않은 항목)과 `Info` finding(아무것도 막지 않는 사실)은 제외한다. `-v`를 주면 finding을 전부 보여 준다.
+표의 판정 칸과 finding 목록은 `Ok`, `Warn`, `Fail` finding으로만 정한다. `Unknown` finding(읽지 못한 소스, 파일이 선언하지 않은 항목)과 `Info` finding(아무것도 막지 않는 사실)은 제외한다. `-v`를 주면 finding을 전부 보여 준다. `--json`은 finding을 항상 전부 출력한다.
 
-## `capa check [FILE] [-v]`
+## `capa check [FILE] [-v] [--json]`
 
 `check`는 파일을 읽고, 파일이 규칙을 어기면 실패한다. 이어서 capa가 적용하는 stage마다 `preflight`를 실행하고, 그 결과를 stage의 strictness에 따라 판정한다.
 
@@ -35,7 +35,7 @@ STAGE              CHAIN      SCHEDULING      HOST            FINDINGS
 
 표 아래 "the file on this host"에는 `preflight(spec)`의 Warn과 Fail finding이 나온다. stage 하나만으로는 보이지 않는 문제들이다. 예: stage보다 위에서 실행되는 선언되지 않은 RT 스레드, stage CPU의 SCHED_DEADLINE 태스크, housekeeping에 남는 CPU가 없는 경우. 여기서 Fail이 나오면 `check`는 1로 종료된다.
 
-## `capa status [FILE] [-v] [-w SEC]`
+## `capa status [FILE] [-v] [-w SEC] [--json]`
 
 `status`는 파일의 stage마다 한 줄을 출력한다. 파일에 없지만 어떤 스레드가 점유한 stage도 하나마다 한 줄을 더 출력한다.
 
@@ -72,3 +72,68 @@ STAGE        PID      TID      STATE     DETAIL
 - 여기서 Fail이 나오면 `status`는 1로 종료된다.
 
 `-w SEC`를 주면 `verify`가 stage를 점유한 스레드의 카운터와 그 CPU의 인터럽트와 softirq를 SEC 간격으로 두 번 읽는다(`api.md` 4절). 스레드를 하나씩 차례로 측정하므로 스레드마다 SEC만큼 걸린다.
+
+## JSON 출력
+
+`--json`은 표 대신 JSON 객체 하나를 stdout에 한 줄로 출력한다. 종료 코드는 표를 출력하는 경우와 같다. `-v`는 영향이 없다.
+
+두 명령에 공통인 키는 다음과 같다.
+
+| 키 | 값 |
+| --- | --- |
+| `command` | `"check"` 또는 `"status"` |
+| `file` | 읽은 파일. 파일을 지정하지 않았으면 `null` |
+| `ok` | 종료 코드가 0이면 `true` |
+| `error` | 오류로 끝난 경우에만 있다. `kind`와 `message`를 담고, 이 경우 아래 키는 없다 |
+| `stages` | stage의 목록 |
+| `host` | 파일 전체의 호스트 finding. `ok`, `unknown`, `findings`를 담는다 |
+
+| `error.kind` | 뜻 | 종료 코드 |
+| --- | --- | --- |
+| `no-file` | 파일을 지정하지 않았다 | 2 |
+| `spec` | 파일을 읽지 못했거나 파일이 규칙을 어겼다 | 1 |
+| `failed` | 파일을 읽은 뒤 실패했다 | 1 |
+
+명령줄 인자 오류는 `--json`이 있어도 stderr에 사용법으로 출력되고 종료 코드는 2다.
+
+### finding
+
+`findings`의 원소는 다음과 같다.
+
+| 키 | 값 |
+| --- | --- |
+| `id` | finding 이름([api.md](api.md) 4절) |
+| `verdict` | `"Ok"`, `"Warn"`, `"Fail"`, `"Unknown"`, `"Info"` |
+| `detail` | 설명 |
+| `expected` | 파일이 선언한 값. 비교할 값이 있는 finding에만 있다 |
+| `actual` | 스레드에서 읽은 값. 비교할 값이 있는 finding에만 있다 |
+
+- `findings` 옆의 `unknown`은 `Unknown` finding의 수다. `verdict`와 `state`는 `Unknown`을 제외하고 정하므로, `ok`여도 `unknown`이 0이 아니면 확인하지 못한 항목이 있다.
+- 검사하지 않은 stage(external, unbound 등)는 `unknown`과 `findings`가 `null`이다.
+- `expected`와 `actual`은 `status`의 `observed-policy`, `observed-priority`, `observed-cpus`, `observed-children`에 있다. 파일이 선언하지 않은 항목에는 `expected`가 없다. 마감이 있는 stage의 priority는 범위이므로 `expected` 없이 `detail`에만 적는다. 검사하는 동안 스레드의 값이 바뀌었거나 값을 읽지 못했으면 둘 다 없다.
+
+### `check`의 stage
+
+| 키 | 값 |
+| --- | --- |
+| `stage` | 표의 STAGE와 같은 이름 |
+| `node`, `group`, `name` | 파일에 선언한 값. 선언하지 않았으면 빈 문자열 |
+| `chain` | 처음 선언한 체인 |
+| `strictness` | `"hard"` 또는 `"soft"` |
+| `declared` | `policy`, `priority`, `cpus`, `children`, `deadline_ms`. external stage는 `expect_priority`. 선언하지 않은 값은 `null` |
+| `verdict` | `"ok"`, `"warn"`, `"refused"`, `"external"` |
+| `unknown`, `findings` | `preflight`의 결과 |
+
+### `status`의 stage
+
+| 키 | 값 |
+| --- | --- |
+| `stage`, `node`, `group`, `name` | `check`와 같다 |
+| `in_file` | 파일이 선언한 stage면 `true` |
+| `pid`, `tid` | 점유한 스레드. 하나가 아니면 `null` |
+| `holders` | 점유한 스레드 전부의 `pid`와 `tid` |
+| `state` | `"ok"`, `"warn"`, `"fail"`, `"unbound"`, `"external"` |
+| `detail` | `verify`를 실행하지 않은 이유. 실행했으면 `null` |
+| `unknown`, `findings` | `verify`의 결과 |
+
+`status`에는 `-w`의 값 `window_s`와, stage를 점유한 프로세스마다 `verify_process`의 결과를 담은 `processes`(`pid`, `ok`, `unknown`, `findings`)도 있다.
