@@ -1,6 +1,6 @@
 # `capa` 명령
 
-`capa` 명령은 체인 파일을 이 호스트에서 판정하고, 각 stage를 어느 스레드가 점유했는지와 그 스레드가 선언대로 실행되는지를 보여 준다.
+`capa` 명령은 체인 파일을 이 호스트에서 판정하고, 각 stage를 어느 스레드가 점유했는지와 그 스레드가 선언대로 실행되는지를 보여 준다. 출력에 나오는 finding의 뜻과 조치도 설명한다.
 
 - 읽기만 한다. 읽는 것은 파일, bind한 프로세스들이 남긴 기록, `/proc`이다.
 - ROS와 데몬 없이 실행된다. 보고 대상 프로세스는 이 명령의 실행을 감지하지 않는다.
@@ -73,11 +73,32 @@ STAGE        PID      TID      STATE     DETAIL
 
 `-w SEC`를 주면 `verify`가 stage를 점유한 스레드의 카운터와 그 CPU의 인터럽트와 softirq를 SEC 간격으로 두 번 읽는다(`api.md` 4절). 스레드를 하나씩 차례로 측정하므로 스레드마다 SEC만큼 걸린다.
 
+## `capa explain [FINDING ...] [--json]`
+
+`explain`은 `check`와 `status`가 출력하는 finding의 뜻(`meaning`), 생기는 이유(`cause`), 확인할 명령(`look`), 고치는 방법(`fix`)을 보여 준다. 파일을 읽지 않고, 이 호스트의 값은 finding의 `detail`에 있다.
+
+```text
+$ capa explain irq-affinity
+irq-affinity
+  meaning  Which device interrupts can land on the stage's cpus.
+  cause    Their affinity includes the cpus. An interrupt handler goes before every thread, real-time or not.
+  look     cat /proc/irq/IRQ/effective_affinity_list
+           cat /proc/interrupts
+           capa status FILE -w 5   # cpu-interrupts: how many came in 5 s
+  fix      [root] Write other cpus to /proc/irq/IRQ/smp_affinity_list. Gone at reboot.
+```
+
+- 명령의 `CPU`, `IRQ`, `PID`, `TID`, `FILE`은 finding의 `detail`에 있는 번호와 체인 파일로 바꿔 쓴다.
+- `look`의 명령은 읽기만 한다. `[root]`가 있는 조치에는 관리자 권한이 필요하다.
+- 이름을 주지 않으면 모든 finding의 이름과 뜻을 출력한다.
+- 모르는 이름을 주면 stderr에 가능한 이름을 출력하고 종료 코드 2로 끝난다.
+- `--json`은 `ok`와 `findings`(`id`, `meaning`, `cause`, `look`의 목록, `fix`의 목록)를 출력한다. `fix`의 원소는 `do`(조치)와 `root`(관리자 권한이 필요하면 `true`)다. 모르는 이름이면 `error.kind`가 `"unknown-finding"`이고 `known`에 가능한 이름이 있다.
+
 ## JSON 출력
 
 `--json`은 표 대신 JSON 객체 하나를 stdout에 한 줄로 출력한다. 종료 코드는 표를 출력하는 경우와 같다. `-v`는 영향이 없다.
 
-두 명령에 공통인 키는 다음과 같다.
+`check`와 `status`에 공통인 키는 다음과 같다.
 
 | 키 | 값 |
 | --- | --- |

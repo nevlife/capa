@@ -1,6 +1,6 @@
-"""Argument parsing and the two commands.
+"""Argument parsing and the commands.
 
-Both only read: the chain file, the records other processes keep, and /proc. Nothing here takes
+They only read: the chain file, the records other processes keep, and /proc. Nothing here takes
 a lock or writes, so running it against a live system cannot perturb what it reports.
 """
 
@@ -13,6 +13,7 @@ import sys
 
 import capa
 
+from .explain import FINDINGS
 from .format import (
     declared,
     findings_json,
@@ -269,6 +270,41 @@ def _print_status(entries, processes, drift, verbose):
         print("".join(details), end="")
 
 
+def cmd_explain(args):
+    unknown = [id for id in args.finding if id not in FINDINGS]
+    if unknown:
+        message = f"capa: no finding {', '.join(map(repr, unknown))}"
+        if args.json:
+            error = {"kind": "unknown-finding", "message": message}
+            _print_json(args, {"ok": False, "error": error, "known": list(FINDINGS)})
+        else:
+            print(f"{message}. The findings:\n  " + "\n  ".join(FINDINGS), file=sys.stderr)
+        return 2
+    # Without a name, every finding: short as text, whole as JSON.
+    asked = args.finding or list(FINDINGS)
+    if args.json:
+        _print_json(args, {"ok": True, "findings": [{"id": id, **FINDINGS[id]} for id in asked]})
+    elif not args.finding:
+        print(
+            "\n".join(
+                table([[id, FINDINGS[id]["meaning"]] for id in asked], ["FINDING", "MEANING"])
+            )
+        )
+    else:
+        print("\n\n".join(_explained(id, FINDINGS[id]) for id in asked))
+    return 0
+
+
+def _explained(id, e):
+    lines = [id, f"  meaning  {e['meaning']}", f"  cause    {e['cause']}"]
+    lines += [f"  {'look' if i == 0 else '':7}  {c}" for i, c in enumerate(e["look"])]
+    lines += [
+        f"  {'fix' if i == 0 else '':7}  {'[root] ' if f['root'] else ''}{f['do']}"
+        for i, f in enumerate(e["fix"])
+    ]
+    return "\n".join(lines)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="capa",
@@ -300,6 +336,13 @@ def build_parser():
         "--json", action="store_true", help="One JSON object with every finding, errors included."
     )
     status.set_defaults(func=cmd_status)
+
+    explain = verbs.add_parser(
+        "explain", help="What a finding means, how to look at it, and what changes it."
+    )
+    explain.add_argument("finding", nargs="*", help="Finding ids (default: list them all).")
+    explain.add_argument("--json", action="store_true", help="One JSON object.")
+    explain.set_defaults(func=cmd_explain)
     return parser
 
 

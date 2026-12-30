@@ -51,6 +51,7 @@ install(TARGETS _capa LIBRARY DESTINATION "${PYTHON_INSTALL_DIR}/capa")
 install(FILES capa/__init__.py capa/flux.py capa/_capa.pyi capa/py.typed
         DESTINATION "${PYTHON_INSTALL_DIR}/capa")
 install(FILES capa/cli/__init__.py capa/cli/main.py capa/cli/format.py
+              capa/cli/explain.py
         DESTINATION "${PYTHON_INSTALL_DIR}/capa/cli")
 # Installed to bin: a command a person types, which needs no ROS and so is not behind `ros2 run`.
 install(PROGRAMS scripts/capa DESTINATION bin)

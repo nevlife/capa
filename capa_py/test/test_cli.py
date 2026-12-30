@@ -8,12 +8,15 @@ stage, a holder the file does not name.
 
 import json
 import os
+import pathlib
+import re
 import subprocess
 import sys
 
 import pytest
 
 import capa
+from capa.cli.explain import FINDINGS
 from capa.cli.main import main
 
 CPU = sorted(os.sched_getaffinity(0))[0]
@@ -300,3 +303,43 @@ def test_errors_are_json_too(tmp_path, monkeypatch, capsys, verb):
     code, body = run_json(capsys, verb, str(bad))
     assert (code, body["error"]["kind"]) == (1, "spec")
     assert "unknown key 'priorty'" in body["error"]["message"]
+
+
+def test_every_finding_of_capa_core_is_explained_and_no_other():
+    source = pathlib.Path(__file__).resolve().parents[2] / "capa_core/core/src"
+    ids = set()
+    for path in source.glob("*.rs"):
+        text = path.read_text().split("#[cfg(test)]")[0]
+        ids |= set(re.findall(r'\.add\(\s*"([a-z0-9-]+)"', text))
+        ids |= set(re.findall(r'\bid: "([a-z0-9-]+)"', text))
+    assert len(ids) > 60
+    assert ids == set(FINDINGS)
+    for id, e in FINDINGS.items():
+        assert e["meaning"] and e["cause"] and e["look"] and e["fix"], id
+
+
+def test_a_finding_of_this_host_can_be_explained(tmp_path, capsys):
+    main(["check", spec_file(tmp_path), "--json"])
+    body = json.loads(capsys.readouterr().out)
+    ids = {f["id"] for part in [*body["stages"], body["host"]] for f in part["findings"] or []}
+    code, explained = run_json(capsys, "explain", *sorted(ids))
+    assert code == 0 and explained["ok"]
+    assert [f["id"] for f in explained["findings"]] == sorted(ids)
+
+
+def test_explain_as_text(capsys):
+    assert main(["explain", "irq-affinity", "bind-now"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("irq-affinity\n  meaning  ") and "\n\nbind-now\n" in out
+    assert "[root] Write other cpus" in out
+    assert main(["explain"]) == 0
+    assert len(capsys.readouterr().out.splitlines()) == 2 + len(FINDINGS)
+
+
+def test_an_unknown_finding_is_an_error_that_lists_the_known(capsys):
+    assert main(["explain", "irq-afinity"]) == 2
+    out = capsys.readouterr()
+    assert out.out == "" and "'irq-afinity'" in out.err and "\n  irq-affinity\n" in out.err
+    code, body = run_json(capsys, "explain", "irq-affinity", "nope")
+    assert (code, body["ok"], body["error"]["kind"]) == (2, False, "unknown-finding")
+    assert set(body["known"]) == set(FINDINGS)
