@@ -401,11 +401,12 @@ FINDINGS = {
         ("Find what lowers the limit of the running process.", USER),
     ),
     "deadline-order": _entry(
-        "How frames are ordered by their deadlines: by the capa_edf module or in five levels.",
-        "Reported when a stage with deadline_ms is applied, not by check or status. Without the "
-        "module the thread sets one of five levels itself.",
-        ["ls -l /dev/capa_edf", "cat /proc/capa_edf"],
-        ("Nothing to correct: five levels are the default.", USER),
+        "How frames are ordered by their deadlines: exactly, or in five levels.",
+        "Reported when a stage with deadline_ms is applied, not by check or status. The capa_edf "
+        "module orders them where it is loaded, and a table in /dev/shm where the stages that "
+        "compare deadlines share one cpu. Otherwise each thread sets one of five levels itself.",
+        ["ls -l /dev/capa_edf /dev/shm/capa_edf.*", "cat /proc/capa_edf"],
+        ("Pin the stages to one cpu, and start containers with --pid=host.", USER),
     ),
     "pi-boosted": _entry(
         "Whether the thread runs above its own priority because a higher one waits for its lock.",

@@ -128,8 +128,8 @@ capa는 파일을 읽을 때 아래 규칙을 검사하고, 규칙을 어긴 sta
 - release: release stage가 아래에 있으면 넘겨줄 일이 늦게 전달된다.
 - 중요도: 여러 체인에 속한 stage는 그중 가장 높은 중요도를 가진다.
 - hard 코어: SCHED_FIFO에는 타임슬라이스가 없어서 한 스레드가 block할 때까지 코어를 양보하지 않는다. release stage는 세지 않는다.
-- 마감: `deadline_ms`가 있는 체인의 stage는 `priority`부터 6 아래까지를 차지한다. 스레드가 직접 우선순위를 바꾸는 경우와 커널 모듈 `capa_edf`가 바꾸는 경우가 같은 범위를 사용한다(3절 "마감이 가까운 프레임 먼저"). 흐름, release, 중요도 규칙은 이 범위 전체로 검사하고, 오류 메시지는 `/a (14 to 20)`처럼 범위를 보여 준다. 같은 체인에 fifo worker가 하나도 없으면 거절한다.
-- 마감 대역: 그 6단계에서 마감 stage의 프레임이 실행된다. 모듈이 없으면 다섯 단계이고, 모듈이 있으면 job과 모듈이 job을 옮길 때 지나는 한 단계다. 다른 stage가 그곳에 있으면 마감이 없는데도 그 프레임들 사이에서 실행된다. `priority`와 같은 값은 허용한다. 우선순위가 다른 마감 stage 둘의 범위는 공유 CPU에서 겹치지 않는다. 중요도가 같으면 "마감" 규칙이, 다르면 "중요도" 규칙이 이미 겹치지 않게 하고, 이 규칙은 그 밖의 경우를 거절한다. 파일 밖의 스레드는 검사하지 않는다.
+- 마감: `deadline_ms`가 있는 체인의 stage는 `priority`부터 6 아래까지를 차지한다. 순서를 정하는 세 방식(3절 "마감 순서를 정하는 방식")이 같은 범위를 사용한다. 흐름, release, 중요도 규칙은 이 범위 전체로 검사하고, 오류 메시지는 `/a (14 to 20)`처럼 범위를 보여 준다. 같은 체인에 fifo worker가 하나도 없으면 거절한다.
+- 마감 대역: 그 6단계에서 마감 stage의 프레임이 실행된다. 다른 stage가 그곳에 있으면 마감이 없는데도 그 프레임들 사이에서 실행된다. `priority`와 같은 값은 허용한다. 우선순위가 다른 마감 stage 둘의 범위는 공유 CPU에서 겹치지 않는다. 중요도가 같으면 "마감" 규칙이, 다르면 "중요도" 규칙이 이미 겹치지 않게 하고, 이 규칙은 그 밖의 경우를 거절한다. 파일 밖의 스레드는 검사하지 않는다.
 - 선언 하나: strictness는 그중 가장 엄격한 것을 따르고, 마감은 가장 짧은 것을 따른다. `cpus`와 `children_cpus`는 집합으로 비교하므로 적은 순서가 달라도 같은 선언이다.
 - 마감과 hard 체인: hard 체인에 `deadline_ms`를 적으면 파일을 거절한다. hard 체인의 worker는 CPU를 다른 RT worker와 공유하지 않으므로 마감으로 순서를 정할 상대가 없다.
 - 마감과 공유 stage: soft 체인의 `deadline_ms`는 그 체인이 hard 체인과 함께 가진 stage에도 적용된다. 그 stage는 hard라서 CPU를 다른 RT worker와 공유하지 않으므로 마감이 실행 순서를 바꾸지 않는다. scope 안에서는 다른 마감 stage처럼 `priority` - 6까지의 범위에서 실행되고, 위의 규칙들은 그 범위 전체로 검사한다.
@@ -264,11 +264,11 @@ void on_image(const sensor_msgs::msg::Image & image)
 }
 ```
 
-> **주의:** 마감이 지난 프레임을 계산하면, CPU가 모자랄 때(사용률 100% 이상) 고정 우선순위보다 늦는 프레임이 많아진다. 늦은 프레임이 가장 높은 단계로 실행되어 다음 프레임까지 늦게 만들기 때문이다. 위 예처럼 `left()`가 음수인 프레임은 건너뛴다.
+> **주의:** 마감이 지난 프레임을 계산하면, CPU가 모자랄 때(사용률 100% 이상) 고정 우선순위보다 늦는 프레임이 많아진다. 늦은 프레임이 가장 먼저 실행되어 다음 프레임까지 늦게 만들기 때문이다. 위 예처럼 `left()`가 음수인 프레임은 건너뛴다.
 
 - `DeadlineScope(age)`의 `age`는 체인의 첫 노드가 프레임에 stamp를 찍은 뒤 지난 시간이다. 중간 노드는 받은 stamp를 바꾸지 않고 넘겨야 한다. 새로 찍으면 앞 단계가 쓴 시간이 빠진다.
-- 모듈이 없으면 스레드는 기다리는 동안 `priority`로 있다가 scope 안에서 `priority`부터 4 아래까지의 다섯 단계 중 하나로 실행되고, scope가 끝나면 `priority`로 돌아온다. 마감이 지난 프레임은 `priority`로 실행된다.
-- 한 단계의 폭(`Stage::deadline_step`)은 CPU를 공유하는 체인의 마감 중 가장 긴 것의 1/10이다. 위 예에서는 20 ms이고, 남은 시간이 80 ms 이상이면 56, 20 ms 미만이면 60이다. 직접 정하지 않는다.
+- 스레드는 기다리는 동안 `priority`에 있고, scope 안에서는 마감 순서에 따라 그 아래로 실행되고, scope가 끝나면 `priority`로 복원된다. 순서를 정하는 방식은 아래 "마감 순서를 정하는 방식"에 있다.
+- 다섯 단계에서 한 단계의 폭(`Stage::deadline_step`)은 CPU를 공유하는 체인의 마감 중 가장 긴 것의 1/10이다. 위 예에서는 20 ms이고, 남은 시간이 80 ms 이상이면 56, 20 ms 미만이면 60이다. 직접 정하지 않는다.
 - `left()`는 scope를 열 때 마감까지 남은 시간이고, 지났으면 음수다. `age`가 범위 끝에 가까워도 넘치지 않고 끝 값에 머문다.
 - scope가 열린 동안 그 스레드의 `apply_checked(stage)`와 `bind`는 `ErrorKind::InvalidArgument`로 거절한다. scope가 끝날 때 새 stage의 상태로 돌아가게 되기 때문이다. 바깥 scope도, stage가 없어 아무것도 하지 않는 scope도 같다.
 - scope가 끝날 때 커널이 스레드를 다시 올리기를 거절하면(scope 안에서 `RLIMIT_RTPRIO`가 낮아진 경우 등) 스레드는 그 자리에 남고, 다음 scope의 시작이나 끝에서 다시 시도한다. 거절은 `capa::refused_raises(stage)`(Python `capa.refused_raises(stage)`)가 프로세스에서 세고, 처음 한 번 stderr에 한 줄을 쓴다. 다시 올라갈 때까지 `verify`의 `deadline-raise`가 Warn이다.
@@ -276,30 +276,50 @@ void on_image(const sensor_msgs::msg::Image & image)
 - 스레드에 `deadline_ms`가 있는 stage가 적용되지 않았으면 scope는 아무것도 하지 않고 `left()`가 비어 있다. `CAPA_SPEC`이 없을 때도 같으므로 노드 코드를 나누지 않아도 된다.
 - ROS 콜백은 stage를 적용한 스레드에서, 콜백마다 맨 앞에 scope를 연다. scope를 열지 않는 ROS 콜백은 늘 `priority`로 실행되어 다른 체인보다 앞선다.
 - stage를 적용할 때 스레드가 직접 `priority`를 설정하므로 `RLIMIT_RTPRIO`가 `priority` 이상이어야 한다. 모듈이 있어도 같다. capad에 위임하지 않는다.
-- 효과는 CPU 하나의 사용률이 80%를 넘을 때 나타난다. 그보다 낮으면 고정 우선순위와 차이가 거의 없다.
+- 효과는 CPU 하나의 사용률이 높거나 마감이 주기보다 짧은 경우에 나타난다. 여유가 많으면 고정 우선순위와 차이가 거의 없다.
 - 반드시 지켜야 하는 체인에는 사용하지 않는다. 그런 체인은 `hard`로 두어 CPU를 따로 주거나, `criticality`를 높여 다른 체인보다 늘 앞서게 한다.
 - `verify`는 `priority`부터 6 아래까지를 선언대로인 것으로 본다. `children: inherit`은 자식이 시작된 순간의 우선순위로 남으므로 거절한다. `match` stage와 release stage는 움직이지 않는다.
 
+### 마감 순서를 정하는 방식
+
+capa는 stage를 적용하는 시점에 아래 표의 첫 행부터 조건이 맞는 방식을 고른다. 체인 파일과 노드 코드는 같다.
+
+| 방식 | 조건 | 순서 |
+| --- | --- | --- |
+| 커널 모듈 | `/dev/capa_edf`가 있다 | 실행 중인 모든 job의 마감 순서(마감이 같으면 먼저 시작한 순) |
+| 공유 표 | 모듈이 없고, 묶음의 stage가 모두 같은 CPU 하나에 고정되어 있다 | 모듈과 같다 |
+| 다섯 단계 | 그 밖의 경우 | 남은 시간을 `deadline_step` 폭의 다섯 단계로 나눈 어림 |
+
+job은 scope 하나 동안의 계산이다.
+
+| 항목 | 커널 모듈 | 공유 표 | 다섯 단계 |
+| --- | --- | --- | --- |
+| job의 우선순위 | 마감 순으로 `priority`의 1 아래부터 5 아래까지(다섯째부터 5 아래) | 마감 순으로 1 아래부터 4 아래까지, 다섯째부터 5 아래나 6 아래 | `priority`부터 4 아래까지 |
+| 우선순위를 바꾸는 것 | 모듈 | job을 시작하거나 끝내는 스레드 | 스레드 자신 |
+| 순위가 바뀌는 시점 | 묶음의 job이 시작되거나 끝날 때마다 | 묶음의 job이 시작되거나 끝날 때마다 | scope를 열 때만 |
+
+### 공유 표
+
+같은 CPU에 고정되고 `priority`가 같은 마감 stage의 스레드들은 `/dev/shm/capa_edf.*` 파일 하나에 자기 job의 마감을 기록한다. job을 시작하거나 끝내는 스레드가 이 표를 보고 다른 job의 우선순위까지 바꾼다.
+
+- 프로세스가 job 도중에 종료되면(SIGKILL 포함) 다음에 job을 시작하는 스레드가 그 job을 순서에서 제외한다. 다시 시작한 프로세스는 stage를 적용하는 시점에 새 자리를 얻는다.
+- 표는 사용자와 PID namespace마다 다르다. 노드를 여러 컨테이너로 나눠 실행하면 컨테이너를 `--ipc=host --pid=host`로 시작한다. PID namespace가 다른 스레드가 같은 CPU와 `priority`를 사용하면 `deadline-order`가 Warn이다.
+- 한 CPU와 `priority`에 스레드 64개까지 들어간다. 넘는 스레드는 다섯 단계로 동작한다.
+- job 도중에 잠든 스레드는 깨어나는 시점에 같은 우선순위의 줄에서 맨 뒤가 된다. 그래서 다섯째부터의 job 사이에서는 순서가 바뀔 가능성이 있다. 모듈도 같다.
+- `CAPA_EDF_DIR`은 표를 저장하는 디렉터리를 바꾼다. 테스트용이다.
+
 ### 커널 모듈 `capa_edf`
 
-`capa_edf`는 등록한 스레드들의 job(scope 하나 동안의 계산)을 절대 마감 순서로 정렬하고 그 순서대로 SCHED_FIFO 우선순위를 설정하는 Linux 커널 모듈이다. GPL 라이선스의 별도 구성 요소이고 이 저장소에 포함되지 않는다. capa는 모듈의 장치 `/dev/capa_edf`가 있으면 사용하고, 없으면 위의 다섯 단계로 동작한다. 체인 파일과 노드 코드는 같다.
-
-| 항목 | 모듈 없음 | 모듈 있음 |
-| --- | --- | --- |
-| 순서 | 남은 시간을 `deadline_step` 폭의 다섯 단계로 나눈 어림 | 같은 묶음에서 실행 중인 모든 job의 마감 순서(마감이 같으면 먼저 시작한 순) |
-| 기다리는 스레드 | `priority` | `priority` |
-| job | `priority`부터 4 아래까지 | 마감 순으로 1 아래부터 5 아래까지(다섯째부터 5 아래), 순서를 바꾸는 동안 6 아래 |
-| 우선순위를 바꾸는 것 | 스레드 자신(`sched_setparam`) | 모듈 |
-| 순위가 바뀌는 시점 | scope를 열 때만 | 묶음의 job이 시작되거나 끝날 때마다 |
+`capa_edf`는 등록한 스레드들의 job(scope 하나 동안의 계산)을 절대 마감 순서로 정렬하고 그 순서대로 SCHED_FIFO 우선순위를 설정하는 Linux 커널 모듈이다. GPL 라이선스의 별도 구성 요소이고 이 저장소에 포함되지 않는다.
 
 - 마감이 있는 stage를 `apply_checked(stage)`, `bind`, `spawn`, `capa::flux`, 컨테이너로 적용하면 capa는 스레드를 모듈에 등록한다. 그 뒤 `DeadlineScope`는 "지금 + (`deadline_ms` - `age`)"를 마감으로 job을 시작하고, scope가 끝나면 job을 끝낸다. `left()`는 모듈이 반환한 남은 시간이다.
 - 안쪽 scope는 자기 마감으로 바꾸고, 끝나면 바깥 scope의 마감으로 되돌린다. 가장 바깥 scope만 job을 끝낸다.
 - 묶음(`Stage::deadline_group`)은 서로 마감을 비교하는 stage의 모임이다. 우선순위가 같고 CPU를 공유하는 마감 stage끼리 이어진 것이 한 묶음이고, 번호는 파일 순서로 0부터 붙인다. 같은 파일을 읽은 프로세스들은 같은 번호를 받는다. 다른 파일을 읽은 프로세스는 같은 번호로 다른 stage를 등록할 가능성이 있으므로, 모듈을 사용하는 호스트에서는 체인 파일 하나를 사용한다. 모듈이 받는 번호는 0부터 63까지다.
 - 등록한 스레드가 종료되거나 다른 stage를 적용하면 등록을 해제하고, 모듈은 스레드를 등록 전의 값으로 복원한다.
-- 모듈에 등록한 스레드는 우선순위를 직접 바꾸지 않으므로, job 사이를 오갈 때는 RT 권한이 필요 없다. stage를 적용하는 데는 모듈이 없을 때와 같이 `RLIMIT_RTPRIO`가 필요하다.
+- 모듈에 등록한 스레드는 우선순위를 직접 바꾸지 않으므로, job 사이를 오갈 때는 RT 권한이 필요 없다. stage를 적용하는 데는 다른 방식과 같이 `RLIMIT_RTPRIO`가 필요하다.
 - 프로세스는 `/dev/capa_edf`를 처음 등록 시 한 번 `O_CLOEXEC`로 열고 닫지 않는다. fork한 자식은 부모의 등록을 사용하지 않고, 자기 stage를 적용할 때 장치를 따로 연다.
-- 등록한 뒤 모듈 호출이 실패하면 그 스레드는 그 뒤로 다섯 단계로 동작한다. 등록한 스레드에 다른 stage를 적용하다 거절되어도 같다. 스레드는 모듈에서 빠지고 원래 stage에 남는다. 이런 스레드는 `capa::deadline_order_fallbacks()`(Python `capa.deadline_order_fallbacks()`)가 프로세스에서 세고, 처음 한 번 stderr에 한 줄을 쓴다.
-- 장치를 열 수 있는 사용자는 `/dev/capa_edf`의 권한으로 정한다. 모듈을 사용하는 동안 `priority`부터 6 아래까지를 다른 스레드가 사용하지 않아야 한다. 파일의 stage는 파일을 읽을 때 검사한다(2절 "마감 대역").
+- 등록한 뒤 모듈 호출이 실패하거나, 공유 표의 스레드가 다른 스레드의 우선순위를 바꾸지 못하면 그 스레드는 그 뒤로 다섯 단계로 동작한다. 등록한 스레드에 다른 stage를 적용하다 거절되어도 같다. 스레드는 모듈이나 표에서 제외되고 원래 stage에 남는다. 이런 스레드는 `capa::deadline_order_fallbacks()`(Python `capa.deadline_order_fallbacks()`)가 프로세스에서 세고, 처음 한 번 stderr에 한 줄을 쓴다.
+- 장치를 열 수 있는 사용자는 `/dev/capa_edf`의 권한으로 정한다. 모듈이나 공유 표를 사용하는 동안 `priority`부터 6 아래까지를 다른 스레드가 사용하지 않아야 한다. 파일의 stage는 파일을 읽을 때 검사한다(2절 "마감 대역").
 - `CAPA_EDF_DEVICE`는 장치 경로를 바꾼다. 시험용이다.
 
 어느 쪽으로 동작하는지는 `apply_checked(stage)`와 `bind`가 반환하는 report의 `deadline-order` finding으로 확인한다. 모듈이 있으면 `/proc/capa_edf`에 묶음마다 등록한 스레드 수가 보인다.
@@ -307,10 +327,12 @@ void on_image(const sensor_msgs::msg::Image & image)
 | `deadline-order` | 뜻 |
 | --- | --- |
 | Ok `capa_edf group N, top T` | 모듈의 묶음 N에 등록했다(T는 `priority` - 1) |
-| Info `no /dev/capa_edf: five levels set by the thread itself` | 장치가 없어 다섯 단계로 동작한다 |
-| Warn | 장치를 열지 못했거나 등록이 거절되어(권한, 범위 밖의 묶음 번호나 우선순위, 꽉 찬 묶음) 다섯 단계로 동작한다 |
+| Ok `no /dev/capa_edf: shared table PATH` | 공유 표로 동작한다 |
+| Info `no /dev/capa_edf: five levels set by the thread itself` | 장치가 없고 묶음이 CPU 하나가 아니어서 다섯 단계로 동작한다 |
+| Warn `PATH: threads of another PID namespace ...` | 공유 표로 동작하지만, 다른 PID namespace의 스레드와는 순서가 없다 |
+| 그 밖의 Warn | 장치나 표를 열지 못했거나 등록이 거절되어(권한, 범위 밖의 묶음 번호나 우선순위, 꽉 찬 묶음이나 표) 다섯 단계로 동작한다 |
 
-Warn의 detail에는 거절 이유(errno의 설명)가 있다. 마감이 있는 체인은 soft이므로 Warn이 적용을 막지 않는다.
+다섯 단계로 동작하는 Warn의 detail에는 거절 이유(errno의 설명)가 있다. 마감이 있는 체인은 soft이므로 Warn이 적용을 막지 않는다.
 
 마감 순서는 묶음의 스레드가 CPU 하나에서 실행될 때만 성립한다. 커널은 RT 스레드를 엄격히 낮은 우선순위를 실행하는 CPU로만 옮기므로, CPU가 다르면 우선순위가 같은 스레드 사이에 순서가 없다. 모듈이 없으면 다섯 단계 중 같은 단계의 스레드가, 모듈이 있으면 우선순위 하나를 공유하는 다섯째부터의 job이 여기에 든다. 묶음의 stage가 고정한 CPU의 수는 `Stage::deadline_group_cpus`다. 이 값이 1이 아니면 `deadline-order`의 detail 끝에 `the group runs on N cpus`(`cpus`가 없는 stage가 있으면 `the group may run on any cpu`)와 그 결과가 붙는다. 판정은 바뀌지 않는다. stage 하나로는 묶음에 stage가 몇 개인지 알 수 없기 때문이다. 파일 전체는 `preflight(spec)`의 `deadline-group-cpus`가 묶음마다 stage와 CPU를 보여 준다(4절).
 

@@ -42,7 +42,7 @@ preflight 판정은 `capa_core/test/hosts`의 손으로 쓴 호스트 스냅샷�
 
 체인 파일 파서는 libFuzzer로 fuzz한다. `-DCAPA_FUZZER=ON -DCMAKE_CXX_COMPILER=clang++`로 빌드하면 `fuzz_spec`이 libFuzzer와 링크된다. C++ 래퍼는 clang의 `-fsanitize=fuzzer-no-link,address,undefined`로 빌드된다. Rust core는 `scripts/sanitize.sh`와 같은 nightly(그 스크립트의 `toolchain=` 줄을 CMake가 읽는다. `rust-src` 필요)에서 std와 함께 `-Zsanitizer=address`와 SanitizerCoverage로 빌드된다. 그래서 fuzzer는 Rust 파서의 분기와 비교를 보고 입력을 고르고, `unsafe`와 C ABI의 메모리 오류는 ASan이 잡는다. ASan과 libFuzzer의 런타임은 clang이 링크한 실행 파일에 있고 계측된 `libcapa_ffi.so`는 그것을 쓰므로, C++ 컴파일러는 clang이어야 하고 이 빌드는 fuzz에만 쓴다. 실행은 `fuzz_spec -max_total_time=<초> <corpus 디렉터리>`다. 시작 corpus로는 `capa_core/test/fuzz/fuzz_spec_replay_main.cpp`의 `kSeeds`를 파일로 꺼내 쓴다. 일반 빌드의 `fuzz_spec`은 이 seed를 변형해 돌리는 replay `main()`과 링크되고, 파일을 인자로 주면 그 파일을 차례로 돌린다. fuzzer가 남긴 입력을 다시 돌릴 때도 이것을 쓴다.
 
-마감 시험의 결과는 호스트에 capa_edf 모듈이 로드되었는지에 따라 달라진다. 그래서 다섯 단계를 확인하는 시험 프로세스는 시작할 때 `CAPA_EDF_DEVICE`를 없는 경로로 둔다(`capa_core/test/edf_test_util.hpp`, `capa_py/test/conftest.py`). 프로세스는 처음 연 장치를 계속 쓰므로, 장치를 바꾸는 시험은 이전 값을 되돌린다. 모듈 경로는 별도 프로세스인 `test_capa_core_edf`, `test_capa_ros_edf`, `test_edf.py`가 확인한다. 이 시험들은 장치(`CAPA_EDF_DEVICE`, 기본 `/dev/capa_edf`)를 열 수 없으면 `capa-edf:`로 건너뛰고, 다른 프로세스와 겹치지 않도록 `/proc/capa_edf`에서 빈 묶음을 골라 사용한다.
+마감 시험의 결과는 호스트에 capa_edf 모듈이 로드되었는지에 따라 달라진다. 그래서 다섯 단계를 확인하는 시험 프로세스는 시작할 때 `CAPA_EDF_DEVICE`와 `CAPA_EDF_DIR`을 없는 경로로 설정한다(`capa_core/test/edf_test_util.hpp`, `capa_py/test/conftest.py`). 프로세스는 처음 연 장치를 계속 쓰므로, 장치를 바꾸는 시험은 이전 값을 되돌린다. 공유 표를 확인하는 테스트는 `CAPA_EDF_DIR`을 자기 임시 디렉터리로 설정해 다른 프로세스의 job과 섞이지 않게 한다. 모듈 경로는 별도 프로세스인 `test_capa_core_edf`, `test_capa_ros_edf`, `test_edf.py`가 확인한다. 이 시험들은 장치(`CAPA_EDF_DEVICE`, 기본 `/dev/capa_edf`)를 열 수 없으면 `capa-edf:`로 건너뛰고, 다른 프로세스와 겹치지 않도록 `/proc/capa_edf`에서 빈 묶음을 골라 사용한다.
 
 ## 계약
 
@@ -90,7 +90,7 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | X-035 | stamp가 있는 프레임이 없는 flux 콜백은 stage의 우선순위로 실행되고 unstamped가 센다 | `DeadlineHook.AFrameWithoutAStampRunsAtTheStagesPriorityAndIsCounted` | `test_a_frame_without_a_stamp_runs_at_the_stages_priority_and_is_counted` |
 | X-036 | Join의 콜백은 입력 중 가장 오래된 stamp로 실행된다 | `DeadlineHook.AJoinRunsByItsOldestStamp` | `test_a_join_runs_by_its_oldest_stamp` |
 | X-037 | 우선순위가 같고 CPU를 공유하는 마감 stage끼리 이어진 것은 같은 deadline_group을 받고, 번호는 파일만으로 정해진다 | `Deadline.StagesThatCompareDeadlinesShareAGroupNumber` | `test_stages_that_compare_deadlines_share_a_group_number` |
-| X-038 | /dev/capa_edf가 없으면 마감 stage의 bind는 deadline-order Info를 내고, 스레드가 다섯 단계를 직접 설정한다 | `Deadline.WithoutTheModuleTheThreadSetsItsOwnLevels` | `test_without_the_module_the_thread_sets_its_own_levels` |
+| X-038 | /dev/capa_edf가 없고 묶음이 CPU 하나가 아니면 마감 stage의 bind는 deadline-order Info를 내고, 스레드가 다섯 단계를 직접 설정한다 | `Deadline.WithoutTheModuleTheThreadSetsItsOwnLevels` | `test_without_the_module_the_thread_sets_its_own_levels` |
 | X-039 | 마감 stage와 CPU를 공유 가능한 다른 RT stage가 그 stage의 `priority` 아래 6단계에 있으면 파일을 읽을 때 거절한다 | `Deadline.NoOtherStageSitsInTheBandBelowADeadlineStage` | `test_no_other_stage_sits_in_the_band_below_a_deadline_stage` |
 | X-040 | Join의 latest 입력은 flux 콜백의 age를 정하지 않고, 소비한 입력의 stamp가 0이면 stamp가 없는 콜백이다 | `DeadlineHook.AJoinsLatestInputDoesNotSetTheAge` | `test_a_joins_latest_input_does_not_set_the_age` |
 | X-041 | 0인 stamp는 가장 오래된 stamp가 아니라 stamp가 없는 것이다 | `Deadline.AStampOfZeroIsNoStamp` | `test_a_stamp_of_zero_is_no_stamp` |
@@ -105,6 +105,8 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | X-050 | 묶음이 CPU 하나가 아니면 마감 stage의 bind는 deadline-order의 판정을 바꾸지 않고 detail에 묶음의 CPU 수를 더한다 | `Deadline.ABindSaysWhenItsGroupRunsOnSeveralCpus` | `test_a_bind_says_when_its_group_runs_on_several_cpus` |
 | X-051 | 파일 전체의 preflight는 stage가 둘 이상인 마감 묶음이 CPU 여럿에 걸치면 묶음마다 deadline-group-cpus로 stage와 CPU를 보고한다. stage가 여섯 이상이면 Warn, 아니면 Info다 | `Hosts.ADeadlineGroupOnSeveralCpusIsNamedWithItsStages` | `test_preflight_names_a_deadline_group_on_several_cpus` |
 | X-052 | 쓸 수 있는 capa_edf 장치가 있으면 마감 stage의 bind는 모듈에 등록하고(deadline-order Ok `capa_edf group N, top T`), 스레드는 job이 없을 때 T + 1, job 하나일 때 T로 실행되며, `left()`는 커널이 반환한 값이다. 마감이 지난 job은 모듈이 세고, 스레드가 끝나면 등록이 해제된다 | `EdfModule.ABoundDeadlineStageRegistersAndLeavesWhenItsThreadEnds` | `test_a_bound_deadline_stage_is_a_job_of_the_module` |
+| X-053 | /dev/capa_edf가 없고 묶음이 CPU 하나이면 마감 stage의 bind는 deadline-order Ok를 내고, job들은 공유 표로 마감 순서대로 실행된다. 마감이 가장 이른 job은 `priority`의 1 아래다 | `Deadline.TheSharedTableRunsManyJobsInTheExactOrder` | `test_on_one_cpu_a_shared_table_orders_the_jobs` |
+| X-054 | 공유 표를 열지 못하면 마감 stage의 bind는 이유를 담은 deadline-order Warn을 내고, 스레드가 다섯 단계를 직접 설정한다 | `Deadline.WithoutASharedTableTheThreadSetsItsOwnLevels` | `test_on_one_cpu_a_shared_table_orders_the_jobs` |
 
 ### 2. 의도한 차이
 

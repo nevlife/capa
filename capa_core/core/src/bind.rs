@@ -1,9 +1,10 @@
 //! The stages this process holds: one thread per stage, the bind record other processes read, the
-//! deadline levels a scope moves its thread through, and the `capa_edf` module.
+//! deadline levels a scope moves its thread through, and the exact order that replaces them.
 
 use crate::record::{self, Task, Writer};
 use crate::rt::{self, current};
 use crate::sys;
+use crate::table::{self, Place, Table};
 use crate::types::{DEADLINE_LEVELS, Finding, Policy, Report, Spec, Stage, Strictness, Verdict};
 use crate::{Error, Result};
 use std::cell::RefCell;
@@ -100,11 +101,13 @@ struct Claims {
     /// The `capa_edf` device, opened on first use and kept open: the module ties each registration
     /// to the file it came through, and drops them all when that file is released.
     edf: i32,
+    tables: BTreeMap<String, Table>,
 }
 
 static CLAIMS: Mutex<Claims> = Mutex::new(Claims {
     by_stage: BTreeMap::new(),
     edf: -1,
+    tables: BTreeMap::new(),
 });
 
 fn claims() -> MutexGuard<'static, Claims> {
@@ -176,7 +179,7 @@ static EDF_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 fn count_fallback() {
     if EDF_FALLBACKS.fetch_add(1, Ordering::Relaxed) == 0 {
         let _ = std::io::stderr().write_all(
-            b"capa: a thread left capa_edf and sets its own five levels from here on; \
+            b"capa: a thread left the exact deadline order and sets its own five levels from here on; \
               capa::deadline_order_fallbacks() counts such threads\n",
         );
     }
@@ -194,7 +197,8 @@ struct Deadline {
     counts: Option<Arc<StageCounts>>,
     /// The `capa_edf` file this thread registered through; -1: it sets its levels.
     edf: i32,
-    /// With edf: the deadline of the job the module runs, -1 none.
+    place: Option<Place>,
+    /// With edf or a place: the deadline of the job it runs, -1 none.
     job: i64,
     /// A raise was refused and no later move got it where it is wanted.
     stuck: bool,
@@ -214,6 +218,7 @@ impl Default for Deadline {
             step_ns: 0,
             counts: None,
             edf: -1,
+            place: None,
             job: -1,
             stuck: false,
             open: 0,
@@ -225,6 +230,7 @@ impl Default for Deadline {
 impl Deadline {
     /// The module puts the thread back where it was when it registered: the stage as bound.
     fn unregister(&mut self) {
+        self.leave_table();
         if self.edf < 0 {
             return;
         }
@@ -241,6 +247,28 @@ impl Deadline {
         self.job = -1;
         let ok = ioctl_none(std::mem::replace(&mut self.edf, -1), edf::UNREGISTER);
         self.level = if ok { 0 } else { -1 };
+    }
+
+    fn leave_table(&mut self) {
+        if let Some(place) = self.place.take() {
+            place.leave();
+            self.job = -1;
+        }
+    }
+
+    /// False: the thread sets its own levels from here on.
+    fn start_in_table(&mut self, deadline_ns: i64) -> bool {
+        // The table is for threads at their waiting priority only.
+        self.move_to(0);
+        let Some(place) = self.place.as_ref().filter(|_| self.level == 0) else {
+            return false;
+        };
+        let Ok(priority) = place.start(deadline_ns) else {
+            return false;
+        };
+        self.job = deadline_ns;
+        self.move_to(self.priority - priority);
+        true
     }
 
     /// Keeps the policy and `SCHED_RESET_ON_FORK` as bind set them. A refusal keeps the thread
@@ -467,8 +495,48 @@ fn finding(verdict: Verdict, detail: String) -> Finding {
     }
 }
 
+fn join_table(stage: &Stage) -> std::io::Result<(Place, String)> {
+    let cpu = stage.opts.cpus.first().copied().unwrap_or_default();
+    let path = table::path(cpu, stage.opts.priority)?;
+    let mut c = claims();
+    let table = if let Some(t) = c.tables.get(&path) {
+        *t
+    } else {
+        let t = Table::open(&path)?;
+        c.tables.insert(path.clone(), t);
+        t
+    };
+    Ok((table.join(stage.opts.priority)?, path))
+}
+
+fn use_table(stage: &Stage, here: &mut Deadline, device: &str, own: &str) -> Finding {
+    let (place, table) = match join_table(stage) {
+        Ok(joined) => joined,
+        Err(e) => {
+            return finding(
+                Verdict::Warn,
+                format!(
+                    "no {device}, and no shared table: {}{own}",
+                    sys::io_text(&e)
+                ),
+            );
+        }
+    };
+    here.place = Some(place);
+    if table::divided(&table) {
+        return finding(
+            Verdict::Warn,
+            format!(
+                "{table}: threads of another PID namespace run at this priority on this cpu, and no \
+                 order holds between them and this one; start the containers with --pid=host"
+            ),
+        );
+    }
+    finding(Verdict::Ok, format!("no {device}: shared table {table}"))
+}
+
 /// Registers this thread with the `capa_edf` module, which then sets the priorities of its group's
-/// jobs in deadline order. Without it the thread keeps setting its own levels.
+/// jobs in deadline order; without it a group on one cpu does so itself, through a shared table.
 fn register_edf(stage: &Stage, here: &mut Deadline) -> Finding {
     let path = match std::env::var("CAPA_EDF_DEVICE") {
         Ok(p) if !p.is_empty() => p,
@@ -514,7 +582,10 @@ fn register_edf(stage: &Stage, here: &mut Deadline) -> Finding {
     };
     if fd < 0 {
         if err == libc::ENOENT {
-            return finding(Verdict::Info, format!("no {path}{own}"));
+            if stage.deadline_group < 0 || stage.deadline_group_cpus != 1 {
+                return finding(Verdict::Info, format!("no {path}{own}"));
+            }
+            return use_table(stage, here, &path, &own);
         }
         return finding(
             Verdict::Warn,
@@ -625,7 +696,7 @@ pub fn apply_checked_stage(stage: &Stage) -> Result<Report> {
     let before = claim(stage, &name)?;
     // The module would restore the thread to what it ran at when it registered, over this stage.
     let registered = here(|h| {
-        let was = h.dl.edf >= 0;
+        let was = h.dl.edf >= 0 || h.dl.place.is_some();
         h.dl.unregister();
         was
     })
@@ -755,6 +826,15 @@ pub fn scope_begin(age_ns: i64) -> Scope {
             }
             d.leave_edf();
         }
+        if d.place.is_some() {
+            if d.start_in_table(monotonic_ns().saturating_add(left).max(0)) {
+                s.left = Some(left);
+                d.left = s.left;
+                return s;
+            }
+            d.leave_table();
+            count_fallback();
+        }
         let was = d.level;
         // A step of 0 comes only from a hand-made stage; it ranks every frame at the top.
         let level = left.checked_div(d.step_ns).unwrap_or(0);
@@ -799,6 +879,21 @@ pub fn scope_end(s: &Scope) {
                 return;
             }
             d.leave_edf();
+        }
+        if d.place.is_some() {
+            if s.outer_job < 0 {
+                // Back at the waiting priority first: below it, another could start a job meanwhile.
+                d.move_to(0);
+                d.job = -1;
+                let waits = d.level == 0;
+                if d.place.as_ref().is_none_or(|p| p.end(waits).is_ok()) {
+                    return;
+                }
+            } else if d.start_in_table(s.outer_job) {
+                return;
+            }
+            d.leave_table();
+            count_fallback();
         }
         d.want = s.outer;
         d.move_to(s.outer);

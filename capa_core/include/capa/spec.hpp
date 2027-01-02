@@ -82,7 +82,7 @@ struct Stage
 
 // shortcut: 5 levels matched 30 in simulation; make them the file's once a host shows otherwise.
 constexpr int kDeadlineLevels = 5;
-// A deadline stage's own priority and the 6 below, which capa_edf's jobs and reordering take.
+// A deadline stage's own priority and the 6 below, which the jobs take in any deadline order.
 constexpr int kDeadlineBand = 7;
 
 class Spec;
@@ -166,7 +166,7 @@ public:
 
 private:
   int outer_ = 0;                // the level the outer scope wants, 0 outside one
-  std::int64_t outer_job_ = -1;  // with capa_edf: the deadline the outer scope began, -1 none
+  std::int64_t outer_job_ = -1;  // the exact orders': the deadline the outer scope began, -1 none
   std::optional<std::chrono::nanoseconds> outer_left_;
   std::optional<std::chrono::nanoseconds> left_;
 };
@@ -178,8 +178,8 @@ auto deadline_left() noexcept -> std::optional<std::chrono::nanoseconds>;
 // later scope raises it, verify() warns meanwhile, and the first goes to stderr.
 auto refused_raises(const Stage & stage) -> std::uint64_t;
 
-// Threads that left capa_edf for their own five levels (a capa_edf call or another stage's apply
-// refused after REGISTER); the first is written to stderr.
+// Threads that left the exact order, capa_edf's or the shared table's, for their own five levels (a
+// call for it or another stage's apply was refused); the first is written to stderr.
 auto deadline_order_fallbacks() -> std::uint64_t;
 
 namespace detail

@@ -288,7 +288,7 @@ impl Default for Stage {
 
 /// Five levels over half the longest deadline were as good as 30 in simulation.
 pub const DEADLINE_LEVELS: i32 = 5;
-/// A deadline stage's own priority and the 6 below, which `capa_edf`'s jobs and reordering take.
+/// A deadline stage's own priority and the 6 below, which the jobs take in any deadline order.
 pub const DEADLINE_BAND: i32 = 7;
 
 impl Stage {

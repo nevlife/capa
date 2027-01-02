@@ -4,11 +4,14 @@
 
 #include <gtest/gtest.h>
 #include <pthread.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -16,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -1708,31 +1712,70 @@ TEST(Deadline, VerifyFromOutsideFindsAMovingThreadAsDeclared)
 
 namespace
 {
-// Puts the device of edf_test_util.hpp back on exit: unsetting it would let a later test of this
-// process open /dev/capa_edf, which the process then keeps.
-struct EdfDeviceEnv
+// Sets a variable of edf_test_util.hpp and puts it back on exit: unsetting it would let a later
+// test of this process open /dev/capa_edf, which the process then keeps.
+class EnvValue
 {
-  explicit EdfDeviceEnv(const std::string & path)
+public:
+  EnvValue(const char * name, const std::string & value) : name_(name)
   {
-    if (const char * was = std::getenv("CAPA_EDF_DEVICE")) {
+    if (const char * was = std::getenv(name)) {
       before_ = was;
     }
-    ::setenv("CAPA_EDF_DEVICE", path.c_str(), 1);
+    ::setenv(name, value.c_str(), 1);
   }
-  EdfDeviceEnv(const EdfDeviceEnv &) = delete;
-  auto operator=(const EdfDeviceEnv &) -> EdfDeviceEnv & = delete;
-  ~EdfDeviceEnv()
+  EnvValue(const EnvValue &) = delete;
+  auto operator=(const EnvValue &) -> EnvValue & = delete;
+  ~EnvValue()
   {
     if (before_) {
-      ::setenv("CAPA_EDF_DEVICE", before_->c_str(), 1);
+      ::setenv(name_, before_->c_str(), 1);
     } else {
-      ::unsetenv("CAPA_EDF_DEVICE");
+      ::unsetenv(name_);
     }
   }
 
 private:
+  const char * name_;
   std::optional<std::string> before_;
 };
+
+struct EdfDeviceEnv : EnvValue
+{
+  explicit EdfDeviceEnv(const std::string & path) : EnvValue("CAPA_EDF_DEVICE", path) {}
+};
+
+// A directory of its own for the shared tables, so no other process's jobs are in them.
+class TableDir
+{
+public:
+  TableDir()
+  : path_(::testing::TempDir() + "capa_edf_" + std::to_string(::getpid())),
+    env_("CAPA_EDF_DIR", path_)
+  {
+    std::filesystem::create_directory(path_);
+  }
+  TableDir(const TableDir &) = delete;
+  auto operator=(const TableDir &) -> TableDir & = delete;
+  ~TableDir() { std::filesystem::remove_all(path_); }
+  [[nodiscard]] auto path() const -> const std::string & { return path_; }
+
+private:
+  std::string path_;
+  EnvValue env_;
+};
+
+auto may_set_fifo(const capa::Stage & stage) -> bool
+{
+  return must(capa::preflight(stage.opts)).find("policy-permission")->verdict == capa::Verdict::Ok;
+}
+
+auto priority_of(pid_t tid) -> int
+{
+  sched_param p{};
+  ::sched_getparam(tid, &p);
+  return p.sched_priority;
+}
 
 // The finding of binding `/a` and the priorities the thread runs at in a scope 0 ms old and after.
 auto bound_levels() -> std::pair<capa::Finding, std::vector<int>>
@@ -1797,12 +1840,14 @@ TEST(Deadline, ABindSaysWhenItsGroupRunsOnSeveralCpus)
     }
     return std::tuple(bound_levels().first, a.deadline_group_cpus, f.path() + ".no_capa_edf");
   };
+  const TableDir tables;
   const auto [on_one, one_count, missing] = bound(one);
   if (missing.empty()) {
     GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
   }
-  EXPECT_EQ(on_one.verdict, capa::Verdict::Info);
-  EXPECT_EQ(on_one.detail, "no " + missing + ": five levels set by the thread itself");
+  EXPECT_EQ(on_one.verdict, capa::Verdict::Ok);
+  EXPECT_EQ(on_one.detail.find("no " + missing + ": shared table " + tables.path() + "/"), 0U)
+    << on_one.detail;
   EXPECT_EQ(one_count, 1);
 
   const auto [on_two, two_count, missing_too] = bound(both);
@@ -1812,6 +1857,240 @@ TEST(Deadline, ABindSaysWhenItsGroupRunsOnSeveralCpus)
                      ": five levels set by the thread itself; the group runs on 2 cpus: threads "
                      "at one level on different cpus are not ordered against each other");
   EXPECT_EQ(two_count, 2);
+}
+
+// Eight threads on one cpu start in an order unlike that of their deadlines. Each works until all
+// have started, so the order they end in is the order the priorities give, the shared ones
+// included.
+TEST(Deadline, TheSharedTableRunsManyJobsInTheExactOrder)
+{
+  using namespace std::chrono_literals;
+  if (capa::current().cpus.size() < 2) {
+    GTEST_SKIP() << "needs two cpus";
+  }
+  const std::string cpu = std::to_string(capa::current().cpus.back());
+  // The deadlines, 1 s apart so that no stall changes them, in the order the jobs start in: new
+  // ones first, last and between.
+  const std::array<int, 8> due{5000, 4000, 6000, 1000, 2000, 8000, 7000, 3000};
+  std::string text = "capa:\n  chains:\n";
+  for (const int ms : due) {
+    const std::string n = std::to_string(ms);
+    text += "    c" + n + ":\n      target: soft\n      deadline_ms: " + n +
+            "\n      stages:\n        - {node: /n" + n + ", policy: fifo, priority: 20, cpus: [" +
+            cpu + "]}\n";
+  }
+  SpecFile f(text);
+  SpecEnv env(f.path());
+  const TableDir tables;
+  if (!may_set_fifo(*must(capa::Spec::load(f.path())).find("/n1000"))) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  for (int round = 0; round < 10; ++round) {
+    std::atomic<std::size_t> bound{0};
+    std::atomic<std::size_t> turn{0};
+    std::atomic<std::size_t> ended{0};
+    std::array<std::atomic<pid_t>, 8> tids{};
+    std::array<int, 8> order{};
+    std::vector<std::thread> threads;
+    threads.reserve(due.size());
+    for (std::size_t i = 0; i < due.size(); ++i) {
+      threads.emplace_back([&, i] {
+        must(capa::bind("/n" + std::to_string(due[i])));
+        tids[i] = capa::this_tid();
+        ++bound;
+        while (turn.load() != i + 1) {
+          std::this_thread::sleep_for(100us);
+        }
+        const capa::DeadlineScope scope(0ms);
+        while (turn.load() <= due.size()) {
+        }
+        order[ended++] = due[i];
+      });
+    }
+    while (bound.load() != due.size()) {
+      std::this_thread::yield();
+    }
+    for (std::size_t i = 0; i < due.size(); ++i) {
+      turn = i + 1;
+      while (priority_of(tids[i]) == 20) {
+        std::this_thread::yield();
+      }
+    }
+    std::vector<int> at;
+    for (const std::size_t i : {3, 4, 7, 1, 0, 2, 6, 5}) {  // by deadline
+      at.push_back(priority_of(tids[i]));
+    }
+    turn = due.size() + 1;
+    for (std::thread & t : threads) {
+      t.join();
+    }
+    EXPECT_EQ(std::vector<int>(at.begin(), at.begin() + 4), (std::vector<int>{19, 18, 17, 16}));
+    EXPECT_TRUE(std::is_sorted(at.rbegin(), at.rend())) << ::testing::PrintToString(at);
+    EXPECT_GE(at.back(), 14);
+    EXPECT_TRUE(std::is_sorted(order.begin(), order.end())) << ::testing::PrintToString(order);
+  }
+  EXPECT_EQ(capa::deadline_order_fallbacks(), 0U);
+}
+
+// A process killed in the middle of its job no longer counts, and the others go on by the table.
+TEST(Deadline, TheSharedTableDropsTheJobOfAKilledProcess)
+{
+  using namespace std::chrono_literals;
+  SpecFile f(deadline_spec(", cpus: [" + std::to_string(capa::current().cpus.back()) + "]"));
+  SpecEnv env(f.path());
+  const TableDir tables;
+  if (!may_set_fifo(*must(capa::Spec::load(f.path())).find("/a"))) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  std::array<int, 2> started{};
+  ASSERT_EQ(::pipe(started.data()), 0);
+  const pid_t pid = ::fork();
+  ASSERT_GE(pid, 0);
+  if (pid == 0) {
+    must(capa::bind("/a"));
+    const capa::DeadlineScope scope(0ms);  // 40 ms left, /b has 100
+    if (::write(started[1], "x", 1) != 1) {
+      std::_Exit(1);
+    }
+    while (true) {
+      ::pause();
+    }
+  }
+  char c = 0;
+  ASSERT_EQ(::read(started[0], &c, 1), 1);
+  ::close(started[0]);
+  ::close(started[1]);
+  std::vector<int> at;
+  std::thread([&] {
+    must(capa::bind("/b"));
+    const auto run = [&] {
+      const capa::DeadlineScope scope(0ms);
+      at.push_back(capa::current().priority);
+    };
+    run();
+    ::kill(pid, SIGKILL);
+    ::waitpid(pid, nullptr, 0);
+    run();
+    at.push_back(capa::current().priority);
+  }).join();
+  EXPECT_EQ(at, (std::vector<int>{18, 19, 20})) << "behind /a's job, then alone, then waiting";
+  EXPECT_EQ(capa::deadline_order_fallbacks(), 0U);
+}
+
+// A node that is stopped and started again, more times than the table has slots: each time it takes
+// a place, its job counts, and once it is gone, killed in its job or ended by itself, the job does
+// not.
+TEST(Deadline, AProcessStartedAgainTakesItsPlaceInTheSharedTable)
+{
+  using namespace std::chrono_literals;
+  SpecFile f(deadline_spec(", cpus: [" + std::to_string(capa::current().cpus.back()) + "]"));
+  SpecEnv env(f.path());
+  const TableDir tables;
+  if (!may_set_fifo(*must(capa::Spec::load(f.path())).find("/a"))) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  std::thread([&] {
+    must(capa::bind("/b"));
+    const auto own = [] {
+      const capa::DeadlineScope scope(0ms);
+      return capa::current().priority;
+    };
+    for (int round = 0; round < 200; ++round) {
+      std::array<int, 2> up{};
+      std::array<int, 2> go{};
+      ASSERT_EQ(::pipe(up.data()), 0);
+      ASSERT_EQ(::pipe(go.data()), 0);
+      const pid_t pid = ::fork();
+      ASSERT_GE(pid, 0);
+      if (pid == 0) {
+        ::close(go[1]);
+        const auto rep = must(capa::bind("/a"));
+        {
+          const capa::DeadlineScope scope(0ms);
+          const bool exact = rep.find("deadline-order")->verdict == capa::Verdict::Ok;
+          const char at = static_cast<char>(exact ? capa::current().priority : 0);
+          char c = 0;
+          if (::write(up[1], &at, 1) != 1 || ::read(go[0], &c, 1) != 0) {
+            std::_Exit(1);
+          }
+        }
+        std::_Exit(0);
+      }
+      ::close(up[1]);
+      ::close(go[0]);
+      char at = 0;
+      ASSERT_EQ(::read(up[0], &at, 1), 1) << "round " << round;
+      EXPECT_EQ(at, 19) << "round " << round;
+      EXPECT_EQ(own(), 18) << "round " << round << ": behind /a's job";
+      if (round % 2 == 0) {
+        ::kill(pid, SIGKILL);
+      }
+      ::close(go[1]);
+      ::waitpid(pid, nullptr, 0);
+      ::close(up[0]);
+      ASSERT_EQ(own(), 19) << "round " << round << ": /a is gone";
+    }
+  }).join();
+  EXPECT_EQ(capa::deadline_order_fallbacks(), 0U);
+}
+
+// A child forked inside a scope has no part in the table: neither its scope's end nor its exit
+// takes the parent's job out.
+TEST(Deadline, AForkedChildLeavesTheParentsJobInTheSharedTable)
+{
+  using namespace std::chrono_literals;
+  SpecFile f(deadline_spec(", cpus: [" + std::to_string(capa::current().cpus.back()) + "]"));
+  SpecEnv env(f.path());
+  const TableDir tables;
+  if (!may_set_fifo(*must(capa::Spec::load(f.path())).find("/a"))) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  int behind = 0;
+  std::vector<int> own;
+  std::thread([&] {
+    must(capa::bind("/a"));
+    const capa::DeadlineScope scope(0ms);
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+      {
+        const capa::DeadlineScope inner(0ms);
+      }
+      std::_Exit(0);
+    }
+    ::waitpid(pid, nullptr, 0);
+    std::thread([&] {
+      must(capa::bind("/b"));
+      const capa::DeadlineScope b(0ms);
+      behind = capa::current().priority;
+    }).join();
+    own.push_back(capa::current().priority);
+    {
+      const capa::DeadlineScope inner(30ms);
+      own.push_back(capa::current().priority);
+    }
+    own.push_back(capa::current().priority);
+  }).join();
+  EXPECT_EQ(behind, 18);
+  EXPECT_EQ(own, (std::vector<int>{19, 19, 19}));
+}
+
+TEST(Deadline, WithoutASharedTableTheThreadSetsItsOwnLevels)
+{
+  SpecFile f(deadline_spec(", cpus: [" + std::to_string(capa::current().cpus.back()) + "]"));
+  SpecEnv env(f.path());
+  const EnvValue dir("CAPA_EDF_DIR", f.path() + ".no_dir");
+  if (!may_set_fifo(*must(capa::Spec::load(f.path())).find("/a"))) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  const auto [finding, levels] = bound_levels();
+  EXPECT_EQ(finding.verdict, capa::Verdict::Warn);
+  EXPECT_NE(
+    finding.detail.find(
+      "no shared table: No such file or directory: five levels set by the thread itself"),
+    std::string::npos)
+    << finding.detail;
+  EXPECT_EQ(levels, (std::vector<int>{16, 20}));
+  EXPECT_EQ(capa::deadline_order_fallbacks(), 0U);
 }
 
 // A device that opens but refuses REGISTER leaves the thread on its own levels, which is no

@@ -578,6 +578,38 @@ def test_without_the_module_the_thread_sets_its_own_levels(tmp_path, monkeypatch
     ]
 
 
+@pytest.mark.parametrize("usable", [True, False])
+def test_on_one_cpu_a_shared_table_orders_the_jobs(tmp_path, monkeypatch, usable):
+    path = tmp_path / "deadline.yaml"
+    path.write_text(
+        "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 50\n      stages:\n"
+        f"        - {{node: /a, policy: fifo, priority: 20, cpus: [{capa.current().cpus[-1]}]}}\n"
+    )
+    monkeypatch.setenv("CAPA_SPEC", str(path))
+    monkeypatch.setenv("CAPA_EDF_DIR", str(tmp_path if usable else tmp_path / "none"))
+    opts = capa.Spec.load().stage("/a").opts
+    if capa.preflight(opts).find("policy-permission").verdict != capa.Verdict.Ok:
+        pytest.skip("capa-cap:rtprio no SCHED_FIFO here")
+    got = []
+
+    def worker():
+        got.append(capa.bind("/a").find("deadline-order"))
+        with capa.DeadlineScope(timedelta(0)):
+            got.append(capa.current().priority)
+        got.append(capa.current().priority)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(timeout=5.0)
+    found, *priorities = got
+    if usable:
+        assert (found.verdict, priorities) == (capa.Verdict.Ok, [19, 20]), found.detail
+        assert f"shared table {tmp_path}/capa_edf." in found.detail
+    else:
+        assert (found.verdict, priorities) == (capa.Verdict.Warn, [16, 20]), found.detail
+        assert "no shared table: No such file or directory: five levels" in found.detail
+
+
 def test_a_group_counts_the_cpus_its_stages_pin(tmp_path):
     path = tmp_path / "groups.yaml"
     path.write_text(
@@ -628,8 +660,11 @@ def test_a_bind_says_when_its_group_runs_on_several_cpus(tmp_path, monkeypatch):
         t.join(timeout=5.0)
         return got[0]
 
+    monkeypatch.setenv("CAPA_EDF_DIR", str(tmp_path))
+    verdict, detail, count = bound([allowed[0]])
+    assert (verdict, count) == (capa.Verdict.Ok, 1)
+    assert detail.startswith(f"no {missing}: shared table {tmp_path}/")
     own = f"no {missing}: five levels set by the thread itself"
-    assert bound([allowed[0]]) == (capa.Verdict.Info, own, 1)
     assert bound(allowed[:2]) == (
         capa.Verdict.Info,
         own + "; the group runs on 2 cpus: threads at one level on different cpus are not "
