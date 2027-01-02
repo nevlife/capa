@@ -12,6 +12,10 @@ pub struct Job {
     pub seq: u64,
 }
 
+fn own(waiting: i32, rank: usize) -> i32 {
+    waiting - 1 - i32::try_from(rank.min(OWN)).unwrap_or(0)
+}
+
 /// Calls `set(slot, priority)` for the jobs that must change and returns the priority the caller then
 /// gives itself. It is at `waiting` on the jobs' only cpu, so none of them runs in between. Without
 /// `trusted` their priorities may not be what they say, and all are set.
@@ -24,7 +28,6 @@ pub fn start<E>(
 ) -> Result<i32, E> {
     others.sort_unstable_by_key(|j| (j.deadline, j.seq));
     let at = others.partition_point(|j| (j.deadline, j.seq) < (deadline, seq));
-    let own = |rank: usize| waiting - 1 - i32::try_from(rank.min(OWN)).unwrap_or(0);
     if !trusted {
         for j in others.iter_mut() {
             set(j.slot, waiting)?;
@@ -34,7 +37,7 @@ pub fn start<E>(
     let target = |i: usize, now: i32| {
         let rank = if i < at { i } else { i + 1 };
         if rank < OWN {
-            own(rank)
+            own(waiting, rank)
         } else if at >= OWN && i >= at {
             waiting - 6
         } else if at >= OWN {
@@ -56,16 +59,30 @@ pub fn start<E>(
             set(j.slot, to)?;
         }
     }
-    Ok(if at < OWN { own(at) } else { waiting - 6 })
+    Ok(if at < OWN {
+        own(waiting, at)
+    } else {
+        waiting - 6
+    })
 }
 
 /// Moves jobs up after an end: a shared priority loses the order when one sleeps and wakes.
 pub fn end<E>(
     jobs: &mut [Job],
     waiting: i32,
+    trusted: bool,
     mut set: impl FnMut(usize, i32) -> Result<(), E>,
 ) -> Result<(), E> {
     jobs.sort_unstable_by_key(|j| (j.deadline, j.seq));
+    if !trusted {
+        for j in jobs.iter() {
+            set(j.slot, waiting)?;
+        }
+        for (rank, j) in jobs.iter().enumerate().rev() {
+            set(j.slot, own(waiting, rank))?;
+        }
+        return Ok(());
+    }
     if !jobs
         .windows(2)
         .take(OWN)
@@ -82,21 +99,21 @@ pub fn end<E>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::{BTreeMap, VecDeque};
 
     const WAITING: i32 = 20;
 
     #[derive(Default)]
-    struct Cpu {
+    pub(crate) struct Cpu {
         lists: BTreeMap<i32, VecDeque<usize>>,
-        at: BTreeMap<usize, i32>,
+        pub(crate) at: BTreeMap<usize, i32>,
         calls: usize,
     }
 
     impl Cpu {
-        fn set(&mut self, slot: usize, to: i32) {
+        pub(crate) fn set(&mut self, slot: usize, to: i32) {
             self.calls += 1;
             let from = self.at.insert(slot, to).unwrap_or(0);
             if from == to {
@@ -118,7 +135,7 @@ mod tests {
                 .values_mut()
                 .for_each(|l| l.retain(|&s| s != slot));
         }
-        fn order(&self) -> Vec<usize> {
+        pub(crate) fn order(&self) -> Vec<usize> {
             self.lists.values().rev().flatten().copied().collect()
         }
     }
@@ -147,18 +164,17 @@ mod tests {
                     let k = usize::try_from(rng.below(busy as u64)).unwrap();
                     let gone = jobs.swap_remove(k).slot;
                     cpu.set(gone, WAITING);
-                    if trusted {
-                        let mut known: BTreeMap<usize, i32> = BTreeMap::new();
-                        let all = end(&mut jobs, WAITING, |s, to| {
-                            cpu.set(s, to);
-                            known.insert(s, to);
-                            Ok::<(), ()>(())
-                        });
-                        assert_eq!(all, Ok(()));
-                        for j in &mut jobs {
-                            j.priority = known.get(&j.slot).copied().unwrap_or(j.priority);
-                        }
+                    let mut known: BTreeMap<usize, i32> = BTreeMap::new();
+                    let all = end(&mut jobs, WAITING, trusted, |s, to| {
+                        cpu.set(s, to);
+                        known.insert(s, to);
+                        Ok::<(), ()>(())
+                    });
+                    assert_eq!(all, Ok(()));
+                    for j in &mut jobs {
+                        j.priority = known.get(&j.slot).copied().unwrap_or(j.priority);
                     }
+                    trusted = true;
                     cpu.remove(gone);
                 } else {
                     let again = busy > 0 && what == 4;

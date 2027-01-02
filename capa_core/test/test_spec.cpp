@@ -1977,6 +1977,64 @@ TEST(Deadline, TheSharedTableDropsTheJobOfAKilledProcess)
   EXPECT_EQ(capa::deadline_order_fallbacks(), 0U);
 }
 
+// systemd-logind removes a user's files in /dev/shm at logout while its nodes may run on: the
+// threads already bound go to the table that the next one to bind makes.
+TEST(Deadline, ThreadsOfARemovedSharedTableJoinTheNewOne)
+{
+  using namespace std::chrono_literals;
+  SpecFile f(deadline_spec(", cpus: [" + std::to_string(capa::current().cpus.back()) + "]"));
+  SpecEnv env(f.path());
+  const TableDir tables;
+  if (!may_set_fifo(*must(capa::Spec::load(f.path())).find("/a"))) {
+    GTEST_SKIP() << "capa-cap:rtprio no SCHED_FIFO here";
+  }
+  std::array<int, 2> up{};
+  std::array<int, 2> go{};
+  ASSERT_EQ(::pipe(up.data()), 0);
+  ASSERT_EQ(::pipe(go.data()), 0);
+  // Before this process maps the table, which the child would inherit.
+  const pid_t pid = ::fork();
+  ASSERT_GE(pid, 0);
+  if (pid == 0) {
+    ::close(go[1]);
+    char c = 0;
+    if (::read(go[0], &c, 1) != 1 || !capa::bind("/a")) {
+      std::_Exit(1);
+    }
+    c = 1;
+    if (::write(up[1], &c, 1) != 1 || ::read(go[0], &c, 1) != 1) {
+      std::_Exit(1);
+    }
+    const capa::DeadlineScope scope(0ms);
+    c = static_cast<char>(capa::current().priority);
+    const bool told = ::write(up[1], &c, 1) == 1;
+    std::_Exit(told && ::read(go[0], &c, 1) == 0 ? 0 : 1);
+  }
+  ::close(go[0]);
+  ::close(up[1]);
+  const auto ask = [&] {
+    char c = 0;
+    EXPECT_EQ(::write(go[1], &c, 1), 1);
+    EXPECT_EQ(::read(up[0], &c, 1), 1);
+    return static_cast<int>(c);
+  };
+  std::thread([&] {
+    must(capa::bind("/b"));
+    for (const auto & e : std::filesystem::directory_iterator(tables.path())) {
+      std::filesystem::remove(e.path());
+    }
+    EXPECT_EQ(ask(), 1) << "/a is bound";
+    const capa::DeadlineScope scope(0ms);
+    EXPECT_EQ(capa::current().priority, 19);
+    EXPECT_EQ(ask(), 19) << "/a's job";
+    EXPECT_EQ(capa::current().priority, 18) << "behind /a's job";
+  }).join();
+  ::close(go[1]);
+  ::close(up[0]);
+  ::waitpid(pid, nullptr, 0);
+  EXPECT_EQ(capa::deadline_order_fallbacks(), 0U);
+}
+
 // A node that is stopped and started again, more times than the table has slots: each time it takes
 // a place, its job counts, and once it is gone, killed in its job or ended by itself, the job does
 // not.

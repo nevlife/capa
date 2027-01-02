@@ -107,6 +107,7 @@ C++와 Python이 함께 약속하는 것을 한 행에 하나씩 적고, 그 약
 | X-052 | 쓸 수 있는 capa_edf 장치가 있으면 마감 stage의 bind는 모듈에 등록하고(deadline-order Ok `capa_edf group N, top T`), 스레드는 job이 없을 때 T + 1, job 하나일 때 T로 실행되며, `left()`는 커널이 반환한 값이다. 마감이 지난 job은 모듈이 세고, 스레드가 끝나면 등록이 해제된다 | `EdfModule.ABoundDeadlineStageRegistersAndLeavesWhenItsThreadEnds` | `test_a_bound_deadline_stage_is_a_job_of_the_module` |
 | X-053 | /dev/capa_edf가 없고 묶음이 CPU 하나이면 마감 stage의 bind는 deadline-order Ok를 내고, job들은 공유 표로 마감 순서대로 실행된다. 마감이 가장 이른 job은 `priority`의 1 아래다 | `Deadline.TheSharedTableRunsManyJobsInTheExactOrder` | `test_on_one_cpu_a_shared_table_orders_the_jobs` |
 | X-054 | 공유 표를 열지 못하면 마감 stage의 bind는 이유를 담은 deadline-order Warn을 내고, 스레드가 다섯 단계를 직접 설정한다 | `Deadline.WithoutASharedTableTheThreadSetsItsOwnLevels` | `test_on_one_cpu_a_shared_table_orders_the_jobs` |
+| X-055 | 공유 표의 파일이 삭제되면 이미 연결된 스레드는 1초 안의 다음 job부터 새 파일의 표로 이동한다 | `Deadline.ThreadsOfARemovedSharedTableJoinTheNewOne` | `test_a_removed_shared_table_is_replaced` |
 
 ### 2. 의도한 차이
 

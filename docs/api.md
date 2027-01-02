@@ -303,7 +303,8 @@ job은 scope 하나 동안의 계산이다.
 같은 CPU에 고정되고 `priority`가 같은 마감 stage의 스레드들은 `/dev/shm/capa_edf.*` 파일 하나에 자기 job의 마감을 기록한다. job을 시작하거나 끝내는 스레드가 이 표를 보고 다른 job의 우선순위까지 바꾼다.
 
 - 프로세스가 job 도중에 종료되면(SIGKILL 포함) 다음에 job을 시작하는 스레드가 그 job을 순서에서 제외한다. 다시 시작한 프로세스는 stage를 적용하는 시점에 새 자리를 얻는다.
-- 표는 사용자와 PID namespace마다 다르다. 노드를 여러 컨테이너로 나눠 실행하면 컨테이너를 `--ipc=host --pid=host`로 시작한다. PID namespace가 다른 스레드가 같은 CPU와 `priority`를 사용하면 `deadline-order`가 Warn이다.
+- 표는 사용자와 PID namespace마다 다르다. 노드를 여러 컨테이너로 나눠 실행하면 컨테이너를 `--ipc=host --pid=host`로 시작한다. `--ipc=host`만 사용하면 `deadline-order`가 Warn이다. 두 옵션이 모두 없으면 다른 컨테이너의 표가 보이지 않으므로 Warn도 없다.
+- systemd-logind는 사용자가 로그아웃하는 시점에 `/dev/shm`에 있는 그 사용자의 파일을 삭제한다(`RemoveIPC`, 기본값 `yes`). 이미 실행 중인 노드는 1초 안의 다음 job부터 새 파일의 표로 이동한다. 그러나 `capa status`는 그 노드를 `unbound`로 표시하고, flux 채널도 함께 삭제된다. 로그아웃한 뒤에도 노드를 실행하는 호스트에서는 `/etc/systemd/logind.conf`에 `RemoveIPC=no`를 설정한다.
 - 한 CPU와 `priority`에 스레드 64개까지 들어간다. 넘는 스레드는 다섯 단계로 동작한다.
 - job 도중에 잠든 스레드는 깨어나는 시점에 같은 우선순위의 줄에서 맨 뒤가 된다. 그래서 다섯째부터의 job 사이에서는 순서가 바뀔 가능성이 있다. 모듈도 같다.
 - `CAPA_EDF_DIR`은 표를 저장하는 디렉터리를 바꾼다. 테스트용이다.

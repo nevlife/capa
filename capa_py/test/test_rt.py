@@ -9,6 +9,7 @@ Affinity carries most of the checking because it needs no privilege.
 
 import os
 import threading
+import time
 from datetime import timedelta
 
 import pytest
@@ -608,6 +609,35 @@ def test_on_one_cpu_a_shared_table_orders_the_jobs(tmp_path, monkeypatch, usable
     else:
         assert (found.verdict, priorities) == (capa.Verdict.Warn, [16, 20]), found.detail
         assert "no shared table: No such file or directory: five levels" in found.detail
+
+
+def test_a_removed_shared_table_is_replaced(tmp_path, monkeypatch):
+    path = tmp_path / "deadline.yaml"
+    path.write_text(
+        "capa:\n  chains:\n    c:\n      target: soft\n      deadline_ms: 50\n      stages:\n"
+        f"        - {{node: /a, policy: fifo, priority: 20, cpus: [{capa.current().cpus[-1]}]}}\n"
+    )
+    monkeypatch.setenv("CAPA_SPEC", str(path))
+    monkeypatch.setenv("CAPA_EDF_DIR", str(tmp_path))
+    opts = capa.Spec.load().stage("/a").opts
+    if capa.preflight(opts).find("policy-permission").verdict != capa.Verdict.Ok:
+        pytest.skip("capa-cap:rtprio no SCHED_FIFO here")
+    got = []
+
+    def worker():
+        capa.bind("/a")
+        for _ in range(2):
+            (table,) = tmp_path.glob("capa_edf.*")
+            table.unlink()
+            time.sleep(1.1)
+            with capa.DeadlineScope(timedelta(0)):
+                got.append(capa.current().priority)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(timeout=10.0)
+    assert got == [19, 19]
+    assert list(tmp_path.glob("capa_edf.*"))
 
 
 def test_a_group_counts_the_cpus_its_stages_pin(tmp_path):

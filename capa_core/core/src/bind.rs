@@ -198,6 +198,8 @@ struct Deadline {
     /// The `capa_edf` file this thread registered through; -1: it sets its levels.
     edf: i32,
     place: Option<Place>,
+    table: String,
+    looked_ns: i64,
     /// With edf or a place: the deadline of the job it runs, -1 none.
     job: i64,
     /// A raise was refused and no later move got it where it is wanted.
@@ -219,6 +221,8 @@ impl Default for Deadline {
             counts: None,
             edf: -1,
             place: None,
+            table: String::new(),
+            looked_ns: 0,
             job: -1,
             stuck: false,
             open: 0,
@@ -260,14 +264,26 @@ impl Deadline {
     fn start_in_table(&mut self, deadline_ns: i64) -> bool {
         // The table is for threads at their waiting priority only.
         self.move_to(0);
-        let Some(place) = self.place.as_ref().filter(|_| self.level == 0) else {
+        if self.level != 0 {
+            return false;
+        }
+        // Once a second: the look costs as much as the rest of a start.
+        let now = monotonic_ns();
+        if self.job < 0 && now.saturating_sub(self.looked_ns) >= 1_000_000_000 {
+            self.looked_ns = now;
+            if self.place.as_ref().is_some_and(|p| p.table.gone()) {
+                self.leave_table();
+                self.place = join_table(&self.table, self.priority).ok();
+            }
+        }
+        let Some(place) = &self.place else {
             return false;
         };
-        let Ok(priority) = place.start(deadline_ns) else {
+        if place.start(deadline_ns).is_err() {
             return false;
-        };
+        }
         self.job = deadline_ns;
-        self.move_to(self.priority - priority);
+        self.move_to(self.priority - place.priority());
         true
     }
 
@@ -495,22 +511,24 @@ fn finding(verdict: Verdict, detail: String) -> Finding {
     }
 }
 
-fn join_table(stage: &Stage) -> std::io::Result<(Place, String)> {
-    let cpu = stage.opts.cpus.first().copied().unwrap_or_default();
-    let path = table::path(cpu, stage.opts.priority)?;
+fn join_table(path: &str, priority: i32) -> std::io::Result<Place> {
     let mut c = claims();
-    let table = if let Some(t) = c.tables.get(&path) {
-        *t
-    } else {
-        let t = Table::open(&path)?;
-        c.tables.insert(path.clone(), t);
-        t
+    let table = match c.tables.get(path) {
+        Some(t) if !t.gone() => *t,
+        _ => {
+            let t = Table::open(path)?;
+            c.tables.insert(path.to_owned(), t);
+            t
+        }
     };
-    Ok((table.join(stage.opts.priority)?, path))
+    table.join(priority)
 }
 
 fn use_table(stage: &Stage, here: &mut Deadline, device: &str, own: &str) -> Finding {
-    let (place, table) = match join_table(stage) {
+    let cpu = stage.opts.cpus.first().copied().unwrap_or_default();
+    let priority = stage.opts.priority;
+    let joined = table::path(cpu, priority).and_then(|p| Ok((join_table(&p, priority)?, p)));
+    let (place, table) = match joined {
         Ok(joined) => joined,
         Err(e) => {
             return finding(
@@ -523,6 +541,7 @@ fn use_table(stage: &Stage, here: &mut Deadline, device: &str, own: &str) -> Fin
         }
     };
     here.place = Some(place);
+    here.table.clone_from(&table);
     if table::divided(&table) {
         return finding(
             Verdict::Warn,
@@ -882,11 +901,11 @@ pub fn scope_end(s: &Scope) {
         }
         if d.place.is_some() {
             if s.outer_job < 0 {
-                // Back at the waiting priority first: below it, another could start a job meanwhile.
-                d.move_to(0);
                 d.job = -1;
-                let waits = d.level == 0;
-                if d.place.as_ref().is_none_or(|p| p.end(waits).is_ok()) {
+                d.place.iter().for_each(Place::done);
+                d.move_to(0);
+                // Below the waiting priority another could start a job meanwhile: left to the next start.
+                if d.level != 0 || d.place.as_ref().is_none_or(|p| p.end().is_ok()) {
                     return;
                 }
             } else if d.start_in_table(s.outer_job) {
